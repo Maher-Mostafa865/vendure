@@ -38,6 +38,8 @@
     "item": "Artikel",
     "items": "Artikel",
     "backToOrders": "Zurück zu Bestellungen",
+    "orderNotFoundTitle": "Bestellung nicht gefunden",
+    "orderNotFoundDescription": "Wir konnten diese Bestellung in Ihrem Konto nicht finden.",
     "order": "Bestellung {code}",
     "placedOn": "Bestellt am {date}",
     "orderItems": "Bestellte Artikel",
@@ -108,6 +110,46 @@
       "errorMessage": "Bitte versuchen Sie es später erneut oder kontaktieren Sie den Support, wenn das Problem weiterhin besteht.",
       "verifying": "E-Mail wird bestätigt...",
       "verifyingDesc": "Bitte warten Sie, während wir Ihre E-Mail-Adresse bestätigen."
+    },
+    "tracking": {
+      "shipmentTracking": "Sendungsverfolgung",
+      "shipmentN": "Sendung {n}",
+      "multipleShipments": "Diese Bestellung hat {count} Sendungen.",
+      "orderRef": "Bestellung {code}",
+      "status": "Status",
+      "carrier": "Versanddienst",
+      "carrierUnknown": "Versanddienst wird bei Versand zugewiesen",
+      "trackingNumber": "Sendungsnummer",
+      "trackingPending": "Verfügbar nach Versand",
+      "lastUpdate": "Letzte Aktualisierung",
+      "deliveredOn": "Zugestellt am",
+      "lastLocation": "Zuletzt gemeldeter Standort",
+      "copyTracking": "Sendungsnummer kopieren",
+      "copied": "Kopiert",
+      "progress": "Sendungsfortschritt",
+      "inThisShipment": "Artikel in dieser Sendung",
+      "history": "Sendungsverlauf",
+      "historyEmpty": "Verfolgungsaktualisierungen erscheinen hier, sobald der Versanddienst Bewegungen meldet.",
+      "syncedAt": "Zuletzt synchronisiert {date}",
+      "showMore": "{count} weitere anzeigen",
+      "showLess": "Weniger anzeigen",
+      "preparingTitle": "Wir bereiten Ihre Sendung vor",
+      "preparingDescription": "Verfolgungsdetails erscheinen hier, sobald Ihr Paket dem Versanddienst übergeben wurde.",
+      "stages": {
+        "placed": "Bestellt",
+        "created": "Versendet",
+        "in_transit": "Unterwegs",
+        "out_for_delivery": "Zur Zustellung",
+        "delivered": "Zugestellt",
+        "returned": "Retourniert",
+        "cancelled": "Storniert",
+        "exception": "Zustellproblem"
+      },
+      "altNote": {
+        "exception": "Bei dieser Zustellung gab es ein Problem. Details finden Sie im Sendungsverlauf.",
+        "returned": "Diese Sendung wird retourniert.",
+        "cancelled": "Diese Sendung wurde storniert."
+      }
     }
   }
 }

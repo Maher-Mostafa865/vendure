@@ -39,6 +39,8 @@
     "items": "items",
     "backToOrders": "Back to Orders",
     "order": "Order {code}",
+    "orderNotFoundTitle": "Order not found",
+    "orderNotFoundDescription": "We couldn't find this order in your account.",
     "placedOn": "Placed on {date}",
     "orderItems": "Order Items",
     "orderSummary": "Order Summary",
@@ -108,6 +110,46 @@
       "errorMessage": "Please try again later or contact support if the problem persists.",
       "verifying": "Verifying Email...",
       "verifyingDesc": "Please wait while we verify your email address."
+    },
+    "tracking": {
+      "shipmentTracking": "Shipment tracking",
+      "shipmentN": "Shipment {n}",
+      "multipleShipments": "This order has {count} shipments.",
+      "orderRef": "Order {code}",
+      "status": "Status",
+      "carrier": "Carrier",
+      "carrierUnknown": "Carrier assigned at dispatch",
+      "trackingNumber": "Tracking number",
+      "trackingPending": "Available after dispatch",
+      "lastUpdate": "Last update",
+      "deliveredOn": "Delivered on",
+      "lastLocation": "Last reported location",
+      "copyTracking": "Copy tracking number",
+      "copied": "Copied",
+      "progress": "Shipment progress",
+      "inThisShipment": "Items in this shipment",
+      "history": "Tracking history",
+      "historyEmpty": "Tracking updates will appear here once the carrier reports movement.",
+      "syncedAt": "Last synced {date}",
+      "showMore": "Show {count} more",
+      "showLess": "Show less",
+      "preparingTitle": "We're preparing your shipment",
+      "preparingDescription": "Tracking details will appear here as soon as your package is handed to the carrier.",
+      "stages": {
+        "placed": "Order placed",
+        "created": "Shipped",
+        "in_transit": "In transit",
+        "out_for_delivery": "Out for delivery",
+        "delivered": "Delivered",
+        "returned": "Returned",
+        "cancelled": "Cancelled",
+        "exception": "Delivery issue"
+      },
+      "altNote": {
+        "exception": "There was an issue with this delivery. See the tracking history for details.",
+        "returned": "This shipment is being returned.",
+        "cancelled": "This shipment was cancelled."
+      }
     }
   }
 }

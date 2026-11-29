@@ -202,8 +202,51 @@ export const shopApiExtensions = gql`
         codPaymentMethodCodes: [String!]!
     }
 
+    """Customer-safe tracking event. No Partner payloads or admin-only fields."""
+    type BolesaCustomerTrackingEvent {
+        statusCode: String
+        title: String!
+        description: String
+        location: String
+        time: String
+        """Logical timeline stage: placed | created | in_transit | out_for_delivery | delivered | returned | cancelled | exception"""
+        stage: String!
+    }
+
+    type BolesaCustomerShipmentItem {
+        orderLineId: ID!
+        name: String!
+        quantity: Int!
+    }
+
+    """
+    Customer-safe shipment for the storefront order page.
+    Omits labelUrl, partner payloads, sync errors, and COD remittance fields.
+    Estimated delivery and live map coordinates are not provided by the Partner today.
+    """
+    type BolesaCustomerShipment {
+        id: ID!
+        fulfillmentId: ID!
+        trackingNumber: String
+        carrierName: String
+        statusCode: String
+        statusLabel: String!
+        """Current logical stage for the progress timeline."""
+        stage: String!
+        isDelivered: Boolean!
+        lastStatusAt: DateTime
+        createdAt: DateTime!
+        trackingEvents: [BolesaCustomerTrackingEvent!]!
+        items: [BolesaCustomerShipmentItem!]!
+    }
+
     extend type Query {
         bolesaSearchCities(query: String!): [BolesaCity!]!
         bolesaCheckoutPolicy: BolesaCheckoutPolicy!
+        """
+        Shipments for an order owned by the active customer.
+        Returns [] when unauthenticated, order missing, or not owned by the caller.
+        """
+        bolesaOrderShipments(orderCode: String!): [BolesaCustomerShipment!]!
     }
 `;

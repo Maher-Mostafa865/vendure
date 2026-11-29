@@ -72,6 +72,15 @@ import {
     mapBolesaStatusToFulfillmentTarget,
     shouldIgnoreAsStale,
 } from '../util/status-map';
+import {
+    customerEventTitle,
+    customerStatusLabel,
+    humanizeCarrierSlug,
+    mapEventToStage,
+    mapStatusToCustomerStage,
+    resolveEventLocation,
+} from '../util/customer-tracking';
+import { normalizeAccountServices } from '../util/service-rates';
 import { BolesaApiError, BolesaClient, PartnerExchange } from './bolesa-client.service';
 import { BolesaConnectionService } from './bolesa-connection.service';
 import { BolesaRateService } from './bolesa-rate.service';
@@ -189,6 +198,99 @@ export class BolesaShipmentService implements OnModuleInit {
         const skip = options?.skip ?? 0;
         const [items, totalItems] = await qb.take(take).skip(skip).getManyAndCount();
         return { items: items.map(s => this.presentShipment(s)), totalItems };
+    }
+
+    /**
+     * Customer-safe shipments for the storefront order page.
+     * No labelUrl, partner payloads, sync errors, or remittance fields.
+     */
+    async listCustomerShipmentsForOrder(ctx: RequestContext, orderId: ID) {
+        const shipments = await this.connection.getRepository(ctx, BolesaShipment).find({
+            where: { orderId, channelId: ctx.channelId },
+            order: { createdAt: 'ASC' },
+        });
+        if (!shipments.length) {
+            return [];
+        }
+
+        const conn = await this.connectionService.getForChannel(ctx);
+        const carrierNames = new Map(
+            normalizeAccountServices(conn?.accountServices).map(row => [row.slug, row.name]),
+        );
+
+        const order = await this.orderService.findOne(ctx, orderId, [
+            'lines',
+            'lines.productVariant',
+            'lines.productVariant.product',
+            'fulfillments',
+            'fulfillments.lines',
+        ]);
+        const fulfillmentById = new Map(
+            (order?.fulfillments ?? []).map(f => [String(f.id), f]),
+        );
+        const orderLineNameById = new Map(
+            (order?.lines ?? []).map(line => {
+                const productName = line.productVariant?.product?.name;
+                const variantName = line.productVariant?.name;
+                const name =
+                    (productName && variantName && variantName !== productName
+                        ? `${productName} — ${variantName}`
+                        : productName || variantName) || 'Item';
+                return [String(line.id), name] as const;
+            }),
+        );
+
+        return shipments.map(shipment => {
+            const presented = this.presentShipment(shipment);
+            const stage = mapStatusToCustomerStage({
+                statusCode: presented.statusCode,
+                syncStatus: presented.syncStatus,
+                trackingNumber: presented.trackingNumber,
+                isDelivered: presented.isDelivered,
+            });
+            const slug = presented.carrierServiceSlug;
+            const carrierName =
+                (slug ? carrierNames.get(slug) : undefined) ||
+                humanizeCarrierSlug(slug) ||
+                null;
+
+            const fulfillment = fulfillmentById.get(String(shipment.fulfillmentId));
+            const items = (fulfillment?.lines ?? []).map(line => ({
+                orderLineId: line.orderLineId,
+                name: orderLineNameById.get(String(line.orderLineId)) || 'Item',
+                quantity: line.quantity,
+            }));
+
+            const events = [...(presented.trackingEvents ?? [])]
+                .map(event => ({
+                    statusCode: event.statusCode ?? null,
+                    title: customerEventTitle(event),
+                    description: event.description ?? null,
+                    location: resolveEventLocation(event.location, event.description),
+                    time: event.time ?? null,
+                    stage: mapEventToStage(event),
+                }))
+                .sort((a, b) => {
+                    const at = Date.parse(String(a.time ?? '')) || 0;
+                    const bt = Date.parse(String(b.time ?? '')) || 0;
+                    return bt - at;
+                });
+
+            return {
+                id: shipment.id,
+                fulfillmentId: shipment.fulfillmentId,
+                trackingNumber: presented.trackingNumber,
+                carrierName,
+                statusCode: presented.statusCode,
+                statusLabel: customerStatusLabel(presented.statusCode),
+                stage,
+                isDelivered: presented.isDelivered,
+                lastStatusAt: shipment.lastStatusAt,
+                createdAt: shipment.createdAt,
+                trackingEvents: events,
+                items,
+            };
+        });
     }
 
     /**

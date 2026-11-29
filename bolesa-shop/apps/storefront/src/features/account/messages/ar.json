@@ -38,6 +38,8 @@
     "item": "منتج",
     "items": "منتجات",
     "backToOrders": "العودة إلى الطلبات",
+    "orderNotFoundTitle": "الطلب غير موجود",
+    "orderNotFoundDescription": "تعذر العثور على هذا الطلب في حسابك.",
     "order": "طلب {code}",
     "placedOn": "تم في {date}",
     "orderItems": "منتجات الطلب",
@@ -108,6 +110,46 @@
       "errorMessage": "يرجى المحاولة لاحقًا أو التواصل مع الدعم إذا استمرت المشكلة.",
       "verifying": "جاري التحقق من البريد...",
       "verifyingDesc": "يرجى الانتظار أثناء التحقق من بريدك الإلكتروني."
+    },
+    "tracking": {
+      "shipmentTracking": "تتبع الشحنة",
+      "shipmentN": "الشحنة {n}",
+      "multipleShipments": "يحتوي هذا الطلب على {count} شحنات.",
+      "orderRef": "طلب {code}",
+      "status": "الحالة",
+      "carrier": "شركة الشحن",
+      "carrierUnknown": "تُحدد شركة الشحن عند الإرسال",
+      "trackingNumber": "رقم التتبع",
+      "trackingPending": "يتوفر بعد الإرسال",
+      "lastUpdate": "آخر تحديث",
+      "deliveredOn": "تاريخ التسليم",
+      "lastLocation": "آخر موقع مُبلَّغ",
+      "copyTracking": "نسخ رقم التتبع",
+      "copied": "تم النسخ",
+      "progress": "تقدم الشحنة",
+      "inThisShipment": "المنتجات في هذه الشحنة",
+      "history": "سجل التتبع",
+      "historyEmpty": "ستظهر تحديثات التتبع هنا عندما تُبلّغ شركة الشحن بحركة الطرد.",
+      "syncedAt": "آخر مزامنة {date}",
+      "showMore": "عرض {count} إضافية",
+      "showLess": "عرض أقل",
+      "preparingTitle": "نجهّز شحنتك",
+      "preparingDescription": "ستظهر تفاصيل التتبع هنا بمجرد تسليم الطرد لشركة الشحن.",
+      "stages": {
+        "placed": "تم الطلب",
+        "created": "تم الشحن",
+        "in_transit": "في الطريق",
+        "out_for_delivery": "خارج للتسليم",
+        "delivered": "تم التسليم",
+        "returned": "مُرتجعة",
+        "cancelled": "ملغاة",
+        "exception": "مشكلة في التسليم"
+      },
+      "altNote": {
+        "exception": "حدثت مشكلة في هذا التسليم. راجع سجل التتبع للتفاصيل.",
+        "returned": "هذه الشحنة قيد الإرجاع.",
+        "cancelled": "تم إلغاء هذه الشحنة."
+      }
     }
   }
 }

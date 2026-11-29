@@ -16,6 +16,8 @@ import type {ResultOf} from '@/platform/vendure/graphql';
 import type {GetOrderDetailQuery} from '@/features/account/graphql';
 import {VariantChoice} from '@/features/products/variant-choice';
 import {isBolesaShippingCode} from '@/features/checkout/routes/bolesa-choices';
+import type {BolesaCustomerShipment} from '@/features/account/bolesa-shipments-types';
+import {ShipmentTracking} from '@/features/account/components/shipment-tracking';
 
 type OrderByCode = NonNullable<ResultOf<typeof GetOrderDetailQuery>['orderByCode']>;
 type OrderLineItem = OrderByCode['lines'][number];
@@ -25,17 +27,27 @@ type OrderShippingLine = NonNullable<OrderByCode['shippingLines']>[number];
 
 interface OrderDetailProps {
     orderPromise: Promise<{ data: ResultOf<typeof GetOrderDetailQuery>; token?: string }>;
+    shipmentsPromise: Promise<BolesaCustomerShipment[]>;
 }
 
-export function OrderDetail({orderPromise}: OrderDetailProps) {
+export function OrderDetail({orderPromise, shipmentsPromise}: OrderDetailProps) {
     const {data} = use(orderPromise);
+    const shipments = use(shipmentsPromise);
     const locale = useLocale();
     const t = useTranslations('Account');
     const checkout = useTranslations('Checkout');
     const order = data.orderByCode;
 
     if (!order) {
-        return null;
+        return (
+            <div className="py-12 text-center">
+                <h1 className="text-2xl font-bold">{t('orderNotFoundTitle')}</h1>
+                <p className="mt-2 text-muted-foreground">{t('orderNotFoundDescription')}</p>
+                <Button render={<Link href="/account/orders" />} nativeButton={false} className="mt-6">
+                    {t('backToOrders')}
+                </Button>
+            </div>
+        );
     }
 
     return (
@@ -45,7 +57,7 @@ export function OrderDetail({orderPromise}: OrderDetailProps) {
                         <ChevronLeft className="h-4 w-4 mr-2"/>
                         {t('backToOrders')}
                 </Button>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-4">
                     <div>
                         <h1 className="text-3xl font-bold">{t('order', {code: order.code})}</h1>
                         <p className="text-muted-foreground mt-1">
@@ -54,6 +66,14 @@ export function OrderDetail({orderPromise}: OrderDetailProps) {
                     </div>
                     <OrderStatusBadge state={order.state}/>
                 </div>
+            </div>
+
+            <div className="mb-6">
+                <ShipmentTracking
+                    shipments={shipments}
+                    orderCode={order.code}
+                    orderCreatedAt={order.createdAt}
+                />
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

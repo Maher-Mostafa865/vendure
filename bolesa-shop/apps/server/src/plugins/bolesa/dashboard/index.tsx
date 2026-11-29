@@ -1,14 +1,29 @@
-import { api, Button, defineDashboardExtension } from '@vendure/dashboard';
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    api,
+    Badge,
+    Button,
+    Collapsible,
+    CollapsibleContent,
+    CollapsibleTrigger,
+    defineDashboardExtension,
+    toast,
+} from '@vendure/dashboard';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 /**
- * Phase 1 Dashboard hooks:
+ * Dashboard extensions:
  * - Settings page for connection status / test
- * - Order detail block: shipment sync status, errors, retry / cancel
- *
- * Labels: when Bolesa returns an http(s) label URL, the order page opens it.
+ * - Order detail: compact Bolesa shipping overview, actions, tracking timeline
  */
 
 const connectionQuery = `
@@ -724,13 +739,6 @@ function MerchantSettings({ connection }: { connection: any }) {
     );
 }
 
-const WIZARD_STEPS = [
-    { id: 'service', title: 'Shipping service' },
-    { id: 'locations', title: 'Addresses' },
-    { id: 'carrier', title: 'Carrier' },
-    { id: 'shipment', title: 'Shipment info' },
-] as const;
-
 function carrierChoiceLabel(choice: {
     name: string;
     carrierPriceMinor: number;
@@ -754,6 +762,14 @@ type CheckoutQuoteSnapshot = {
     currencyCode?: string;
     paymentPreference?: string;
     capturedAt?: string;
+};
+
+type TrackingEventRow = {
+    statusCode?: string | null;
+    carrierStatus?: string | null;
+    description?: string | null;
+    location?: string | null;
+    time?: string | null;
 };
 
 function parseCheckoutQuote(raw: unknown): CheckoutQuoteSnapshot | null {
@@ -795,77 +811,58 @@ function CheckoutShippingSnapshot({
     isLoading: boolean;
 }) {
     if (isLoading && !quote) {
-        return (
-            <div className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-                Loading checkout shipping snapshot…
-            </div>
-        );
+        return <p className="text-sm text-muted-foreground">Loading checkout shipping…</p>;
     }
     if (!quote) {
         return (
-            <div className="space-y-1 rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-                <div className="font-medium text-foreground">Checkout shipping snapshot</div>
-                <p>No frozen quote on this order yet (older orders, or Bolesa was inactive at checkout).</p>
-            </div>
+            <p className="text-sm text-muted-foreground">
+                No frozen checkout shipping quote on this order.
+            </p>
         );
     }
     const currency = quote.currencyCode || 'EGP';
-    const company = quote.carrierName || quote.serviceSlug || 'Unknown carrier';
+    const company = quote.carrierName || humanizeSlug(quote.serviceSlug) || 'Unknown carrier';
     const preference = quote.paymentPreference === 'cod' ? 'Cash on delivery' : 'Card / prepaid';
     return (
-        <div className="space-y-2 rounded-md border bg-muted/20 p-3">
-            <div className="font-medium">Checkout shipping snapshot</div>
-            <p className="text-xs text-muted-foreground">
-                Frozen when the customer placed the order (priority winner + profit at that moment).
-                Editing profit later in Bolesa Connection does not change these numbers.
-            </p>
-            <dl className="grid gap-1 text-sm sm:grid-cols-2">
-                <div>
-                    <dt className="text-muted-foreground">Company</dt>
-                    <dd className="font-medium">{company}</dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Service slug</dt>
-                    <dd className="font-mono text-xs">{quote.serviceSlug || '—'}</dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Priority used</dt>
-                    <dd>{quote.priority ?? '—'}</dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Payment type</dt>
-                    <dd>{preference}</dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Carrier rate</dt>
-                    <dd>
-                        {typeof quote.carrierPriceMinor === 'number'
-                            ? formatStoredRate(quote.carrierPriceMinor, currency)
-                            : '—'}
-                    </dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Profit</dt>
-                    <dd>
-                        {typeof quote.profitMinor === 'number'
-                            ? formatStoredRate(quote.profitMinor, currency)
-                            : '—'}
-                    </dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Customer paid (shipping)</dt>
-                    <dd className="font-medium">
-                        {typeof quote.priceMinor === 'number'
-                            ? formatStoredRate(quote.priceMinor, currency)
-                            : '—'}
-                    </dd>
-                </div>
-                <div>
-                    <dt className="text-muted-foreground">Captured at</dt>
-                    <dd>{quote.capturedAt ? formatWhen(quote.capturedAt) : '—'}</dd>
-                </div>
-            </dl>
-        </div>
+        <Collapsible className="rounded-md border">
+            <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm font-medium hover:bg-muted/40">
+                <span>
+                    Checkout shipping · {company} ·{' '}
+                    {typeof quote.priceMinor === 'number'
+                        ? formatStoredRate(quote.priceMinor, currency)
+                        : '—'}
+                </span>
+                <span className="text-xs font-normal text-muted-foreground">Details</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+                <dl className="grid gap-2 border-t px-3 py-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                    <MetaItem label="Payment" value={preference} />
+                    <MetaItem
+                        label="Carrier rate"
+                        value={
+                            typeof quote.carrierPriceMinor === 'number'
+                                ? formatStoredRate(quote.carrierPriceMinor, currency)
+                                : '—'
+                        }
+                    />
+                    <MetaItem
+                        label="Profit"
+                        value={
+                            typeof quote.profitMinor === 'number'
+                                ? formatStoredRate(quote.profitMinor, currency)
+                                : '—'
+                        }
+                    />
+                    <MetaItem
+                        label="Captured"
+                        value={quote.capturedAt ? formatWhen(quote.capturedAt) : '—'}
+                    />
+                </dl>
+                <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+                    Frozen at checkout. Later profit edits in Bolesa Connection do not change these numbers.
+                </p>
+            </CollapsibleContent>
+        </Collapsible>
     );
 }
 
@@ -909,49 +906,67 @@ function CarrierChoice({
             });
             return data.setOrderCustomFields;
         },
+        onSuccess: () => toast.success('Carrier saved'),
+        onError: (error: Error) => toast.error('Could not save carrier', { description: error.message }),
     });
-    const paymentLabel = choices.data?.paymentPreference === 'cod' ? 'cash on delivery' : 'card';
     const rows = choices.data?.choices ?? [];
-    const snapshot =
-        checkoutQuote ?? parseCheckoutQuote(order?.customFields?.bolesaQuote);
+    const selected = rows.find(row => row.slug === slug);
+    const dirty = Boolean(slug && slug !== choices.data?.selectedSlug);
+    const snapshot = checkoutQuote ?? parseCheckoutQuote(order?.customFields?.bolesaQuote);
+
     return (
-        <div className="space-y-2 rounded-md border p-3">
-            <div className="font-medium">Carrier for AWB</div>
-            <p className="text-xs text-muted-foreground">
-                Live Partner prices for {paymentLabel} plus current Connection profit.
-                The checkout snapshot above stays frozen. Changing the carrier here only
-                picks who creates the AWB — it does not re-bill the customer.
-            </p>
-            {snapshot?.serviceSlug && (
-                <p className="text-xs">
-                    Checkout chose <span className="font-mono">{snapshot.serviceSlug}</span>
+        <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                    <div className="text-sm font-medium">Carrier</div>
+                    <p className="text-xs text-muted-foreground">
+                        Chooses who creates the next AWB. Does not re-bill the customer.
+                    </p>
+                </div>
+                {selected && <Badge variant="secondary">{selected.name}</Badge>}
+            </div>
+            {snapshot?.carrierName && (
+                <p className="text-xs text-muted-foreground">
+                    Checkout winner: {snapshot.carrierName}
                     {typeof snapshot.profitMinor === 'number'
-                        ? ` with profit ${formatStoredRate(snapshot.profitMinor, snapshot.currencyCode || 'EGP')}`
+                        ? ` · profit ${formatStoredRate(snapshot.profitMinor, snapshot.currencyCode || 'EGP')}`
                         : ''}
-                    .
                 </p>
             )}
-            {choices.isLoading && <p className="text-sm text-muted-foreground">Loading carrier prices…</p>}
-            {choices.error && <p className="text-sm text-destructive">{(choices.error as Error).message}</p>}
+            {choices.isLoading && <p className="text-sm text-muted-foreground">Loading carriers…</p>}
+            {choices.error && (
+                <p className="text-sm text-destructive">{(choices.error as Error).message}</p>
+            )}
             {!choices.isLoading && !choices.error && rows.length === 0 && (
                 <p className="text-sm text-muted-foreground">No carrier returned a price for this order.</p>
             )}
             <div className="flex flex-wrap items-end gap-2">
                 <label className="min-w-56 flex-1 space-y-1 text-sm">
                     <span className="text-muted-foreground">Service</span>
-                    <select className={fieldClass} value={slug} onChange={event => setSlug(event.target.value)}>
+                    <select
+                        className={fieldClass}
+                        value={slug}
+                        disabled={choices.isLoading}
+                        onChange={event => setSlug(event.target.value)}
+                    >
                         <option value="">Choose a carrier</option>
                         {rows.map(row => (
-                            <option key={row.slug} value={row.slug}>{carrierChoiceLabel(row)}</option>
+                            <option key={row.slug} value={row.slug}>
+                                {carrierChoiceLabel(row)}
+                            </option>
                         ))}
                     </select>
                 </label>
-                <Button type="button" disabled={!slug || save.isPending} onClick={() => save.mutate()}>
+                <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={!dirty || save.isPending}
+                    onClick={() => save.mutate()}
+                >
                     {save.isPending ? 'Saving…' : 'Save carrier'}
                 </Button>
             </div>
-            {save.error && <p className="text-sm text-destructive">{(save.error as Error).message}</p>}
-            {save.isSuccess && <p className="text-sm">Carrier saved. Create the fulfillment to send the AWB.</p>}
         </div>
     );
 }
@@ -967,17 +982,27 @@ function BolesaShipmentBlock({ context }: { context: { entity?: any } }) {
             f.customFields?.bolesaSyncStatus != null,
     );
     return (
-        <div className="space-y-4">
+        <div className="space-y-3 text-sm">
             <CheckoutShippingSnapshot quote={checkoutQuote.data} isLoading={checkoutQuote.isLoading} />
-            <CarrierChoice order={order} checkoutQuote={checkoutQuote.data} />
             {bolesa.length === 0 ? (
-                <div className="text-sm text-muted-foreground">
-                    Payment does not create a shipment. Choose a carrier, then use
-                    &quot;Fulfill order&quot; in the top action bar (not in this card).
-                </div>
+                <>
+                    <CarrierChoice order={order} checkoutQuote={checkoutQuote.data} />
+                    <div className="rounded-md border border-dashed p-3 text-muted-foreground">
+                        <p className="font-medium text-foreground">No Bolesa shipment yet</p>
+                        <p className="mt-1">
+                            Save a carrier, then use <span className="font-medium">Fulfill order</span> in
+                            the top action bar to create the AWB.
+                        </p>
+                    </div>
+                </>
             ) : (
                 bolesa.map((f: any) => (
-                    <ShipmentCard key={f.id} order={order} fulfillmentId={f.id} trackingCode={f.trackingCode} />
+                    <ShipmentCard
+                        key={f.id}
+                        order={order}
+                        fulfillment={f}
+                        checkoutQuote={checkoutQuote.data}
+                    />
                 ))
             )}
         </div>
@@ -986,39 +1011,52 @@ function BolesaShipmentBlock({ context }: { context: { entity?: any } }) {
 
 function ShipmentCard({
     order,
-    fulfillmentId,
-    trackingCode,
+    fulfillment,
+    checkoutQuote,
 }: {
     order: any;
-    fulfillmentId: string;
-    trackingCode?: string;
+    fulfillment: any;
+    checkoutQuote?: CheckoutQuoteSnapshot | null;
 }) {
+    const fulfillmentId = String(fulfillment.id);
     const qc = useQueryClient();
-    const { data } = useQuery({
+    const [cancelOpen, setCancelOpen] = useState(false);
+    const [historyExpanded, setHistoryExpanded] = useState(false);
+    const { data, isLoading } = useQuery({
         queryKey: ['bolesaShipment', fulfillmentId],
         queryFn: async () => {
             const data = await adminApi<{ bolesaShipment: any }>(shipmentQuery, { fulfillmentId });
             return data.bolesaShipment;
         },
     });
+
     const invalidateOrderAndShipment = async () => {
         await qc.invalidateQueries({ queryKey: ['bolesaShipment', fulfillmentId] });
-        // Fulfillment Details reads the order detail query — refresh so Status updates.
         await qc.invalidateQueries({ queryKey: ['DetailPage'] });
     };
+
     const retry = useMutation({
         mutationFn: async () => {
             const data = await adminApi<{ bolesaRetryShipment: any }>(retryMutation, { fulfillmentId });
             return data.bolesaRetryShipment;
         },
-        onSuccess: () => invalidateOrderAndShipment(),
+        onSuccess: async () => {
+            await invalidateOrderAndShipment();
+            toast.success('AWB create queued');
+        },
+        onError: (error: Error) => toast.error('Could not create AWB', { description: error.message }),
     });
     const cancel = useMutation({
         mutationFn: async () => {
             const data = await adminApi<{ bolesaCancelShipment: any }>(cancelMutation, { fulfillmentId });
             return data.bolesaCancelShipment;
         },
-        onSuccess: () => invalidateOrderAndShipment(),
+        onSuccess: async () => {
+            setCancelOpen(false);
+            await invalidateOrderAndShipment();
+            toast.success('Cancellation requested');
+        },
+        onError: (error: Error) => toast.error('Could not cancel shipment', { description: error.message }),
     });
     const refreshTracking = useMutation({
         mutationFn: async () => {
@@ -1027,144 +1065,324 @@ function ShipmentCard({
             });
             return data.bolesaRefreshShipmentTracking;
         },
-        onSuccess: () => invalidateOrderAndShipment(),
+        onSuccess: async result => {
+            await invalidateOrderAndShipment();
+            toast.success('Tracking synced', {
+                description: result?.statusCode ? `Status: ${result.statusCode}` : undefined,
+            });
+        },
+        onError: (error: Error) => toast.error('Could not sync tracking', { description: error.message }),
     });
 
-    const created = data?.syncStatus === 'created' && Boolean(data?.trackingNumber);
-    const failed = data?.syncStatus === 'failed' || data?.syncStatus === 'retry_exhausted';
-    const piecesRejected = /number of pieces|carrier_rejected/i.test(String(data?.lastError ?? ''));
+    const trackingNumber =
+        data?.trackingNumber || fulfillment.trackingCode || fulfillment.customFields?.bolesaTrackingNumber;
+    const statusCode = data?.statusCode || fulfillment.customFields?.bolesaStatus;
+    const syncStatus = data?.syncStatus || fulfillment.customFields?.bolesaSyncStatus;
+    const created = syncStatus === 'created' && Boolean(trackingNumber);
+    const failed = syncStatus === 'failed' || syncStatus === 'retry_exhausted';
+    const terminal = isTerminalStatus(statusCode);
+    const canCreate = failed || syncStatus === 'requested';
+    const canSync = created && Boolean(trackingNumber);
+    const canCancel = created && !terminal && syncStatus !== 'canceled' && syncStatus !== 'cancel_requested';
     const labelHref = httpLabelUrl(data?.labelUrl);
-    const events = Array.isArray(data?.trackingEvents) ? data.trackingEvents : [];
-    const fulfillmentHint = fulfillmentStatusHint(data?.statusCode);
+    const events = sortTrackingEvents(Array.isArray(data?.trackingEvents) ? data.trackingEvents : []);
+    const visibleEvents = historyExpanded ? events : events.slice(0, 3);
+    const carrierName =
+        checkoutQuote?.carrierName ||
+        humanizeSlug(data?.carrierServiceSlug || order?.customFields?.bolesaServiceSlug) ||
+        '—';
+    const piecesRejected = /number of pieces|carrier_rejected/i.test(String(data?.lastError ?? ''));
+    const busy = retry.isPending || cancel.isPending || refreshTracking.isPending;
+
+    if (isLoading && !data) {
+        return <p className="text-muted-foreground">Loading shipment…</p>;
+    }
 
     return (
-        <div className="space-y-4 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                    <div className="font-medium">Create AWB</div>
-                    <div className="text-muted-foreground">
-                        Same steps as the Bolesa wizard. This shipment is {syncLabel(data?.syncStatus)}.
+        <div className="space-y-3 rounded-lg border bg-card p-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold">Shipment overview</span>
+                        <StatusPill statusCode={statusCode} syncStatus={syncStatus} />
+                        {labelHref ? (
+                            <Badge variant="success">Label ready</Badge>
+                        ) : (
+                            <Badge variant="secondary">No label</Badge>
+                        )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted-foreground">Tracking</span>
+                        <code className="rounded bg-muted px-1.5 py-0.5 text-xs">
+                            {trackingNumber || '—'}
+                        </code>
+                        {trackingNumber && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => copyText(trackingNumber)}
+                            >
+                                Copy
+                            </Button>
+                        )}
                     </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                    {(failed || data?.syncStatus === 'requested') && (
-                        <Button type="button" size="sm" onClick={() => retry.mutate()} disabled={retry.isPending}>
-                            {failed ? 'Create AWB again' : 'Send to Bolesa'}
-                        </Button>
-                    )}
-                    {created && (
-                        <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => refreshTracking.mutate()}
-                            disabled={refreshTracking.isPending}
-                        >
-                            {refreshTracking.isPending ? 'Syncing…' : 'Sync tracking'}
-                        </Button>
-                    )}
-                    {labelHref && (
-                        <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => window.open(labelHref, '_blank', 'noopener,noreferrer')}
-                        >
-                            Download label
-                        </Button>
-                    )}
-                    {created && (
-                        <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => cancel.mutate()}
-                            disabled={cancel.isPending}
-                        >
-                            Cancel Bolesa shipment
-                        </Button>
-                    )}
-                </div>
+                <dl className="grid min-w-48 grid-cols-2 gap-x-4 gap-y-1 text-xs sm:text-sm">
+                    <MetaItem label="Carrier" value={carrierName} />
+                    <MetaItem label="Fulfillment" value={`#${fulfillmentId}`} />
+                    <MetaItem
+                        label="Last sync"
+                        value={data?.lastStatusAt ? formatWhen(data.lastStatusAt) : '—'}
+                    />
+                    <MetaItem label="Sync" value={syncLabel(syncStatus)} />
+                </dl>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                {canCreate && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => retry.mutate()}
+                    >
+                        {retry.isPending
+                            ? 'Working…'
+                            : failed
+                              ? 'Create AWB again'
+                              : 'Create AWB'}
+                    </Button>
+                )}
+                {canSync && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => refreshTracking.mutate()}
+                    >
+                        {refreshTracking.isPending ? 'Syncing…' : 'Sync tracking'}
+                    </Button>
+                )}
+                {labelHref && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => window.open(labelHref, '_blank', 'noopener,noreferrer')}
+                    >
+                        Download label
+                    </Button>
+                )}
+                {canCancel && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        disabled={busy}
+                        onClick={() => setCancelOpen(true)}
+                    >
+                        Cancel shipment
+                    </Button>
+                )}
+                <span className="ml-auto text-xs text-muted-foreground">Auto-sync every 15 minutes</span>
+            </div>
+
             {failed && (
                 <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-destructive">
                     Not created in Bolesa. {data?.lastError}
                     {piecesRejected && (
                         <div className="mt-1 text-foreground">
-                            Bosta allows 1 piece. The first attempt sent one piece per product. Create AWB
-                            again sends a single piece with the combined weight.
+                            Bosta allows 1 piece. Create AWB again sends a single piece with the combined
+                            weight.
                         </div>
                     )}
                 </div>
             )}
-            {refreshTracking.error && (
-                <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-destructive">
-                    {(refreshTracking.error as Error).message}
-                </div>
-            )}
-            {(data?.partnerRequest || data?.partnerResponse) && (
-                <pre className="max-h-64 overflow-auto rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground">
-                    {JSON.stringify(
-                        { request: data.partnerRequest, response: data.partnerResponse },
-                        null,
-                        2,
-                    )}
-                </pre>
-            )}
-            {created && (
-                <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1">
-                    <div>
-                        Tracking {data.trackingNumber}. Bolesa status {data.statusCode ?? '—'}.
-                        {data.isDelivered ? ' Delivered.' : ''}
-                    </div>
-                    {fulfillmentHint && <div className="text-muted-foreground">{fulfillmentHint}</div>}
-                    {data.lastStatusAt && (
-                        <div className="text-xs text-muted-foreground">
-                            Last sync {new Date(data.lastStatusAt).toLocaleString()}
-                        </div>
-                    )}
-                </div>
-            )}
+
             {events.length > 0 && (
-                <div className="space-y-2">
-                    <div className="font-medium">Tracking history</div>
-                    <ol className="space-y-2">
-                        {events.map((event: any, index: number) => (
-                            <li
-                                key={`${event.time ?? ''}-${event.statusCode ?? ''}-${index}`}
-                                className="rounded-md border border-border p-3"
+                <div className="space-y-2 border-t pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="font-medium">Tracking history</div>
+                        {events.length > 3 && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setHistoryExpanded(value => !value)}
                             >
-                                <div className="font-medium">
-                                    {event.statusCode || event.carrierStatus || 'Update'}
-                                </div>
-                                <div className="text-muted-foreground">
-                                    {[event.time, event.location, event.description || event.carrierStatus]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                </div>
-                            </li>
-                        ))}
+                                {historyExpanded ? 'Show less' : `Show all (${events.length})`}
+                            </Button>
+                        )}
+                    </div>
+                    <ol className="relative space-y-0 border-l border-border pl-3">
+                        {visibleEvents.map((event, index) => {
+                            const title = trackingEventTitle(event);
+                            const detail = [event.description, event.carrierStatus]
+                                .filter(Boolean)
+                                .filter((value, i, arr) => arr.indexOf(value) === i && value !== title)
+                                .join(' · ');
+                            return (
+                                <li
+                                    key={`${event.time ?? ''}-${event.statusCode ?? ''}-${index}`}
+                                    className="relative pb-3 last:pb-0"
+                                >
+                                    <span
+                                        className={`absolute -left-[0.91rem] top-1.5 size-2 rounded-full ${
+                                            index === 0 ? 'bg-primary' : 'bg-muted-foreground/50'
+                                        }`}
+                                    />
+                                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                        <div className={`font-medium ${index === 0 ? '' : 'text-foreground/90'}`}>
+                                            {title}
+                                        </div>
+                                        <div className="text-xs text-muted-foreground">
+                                            {event.time || '—'}
+                                        </div>
+                                    </div>
+                                    {(detail || event.location) && (
+                                        <div className="text-xs text-muted-foreground">
+                                            {[event.location, detail].filter(Boolean).join(' · ')}
+                                        </div>
+                                    )}
+                                </li>
+                            );
+                        })}
                     </ol>
                 </div>
             )}
-            <ol className="grid gap-3 md:grid-cols-4">
-                {WIZARD_STEPS.map((step, index) => (
-                    <li key={step.id} className="rounded-md border border-border p-3">
-                        <div className="text-xs text-muted-foreground">Step {index + 1}</div>
-                        <div className="font-medium">{step.title}</div>
-                        <div className="mt-1 text-muted-foreground">{stepBody(step.id, order, data, trackingCode)}</div>
-                    </li>
-                ))}
-            </ol>
-            <div className="text-muted-foreground">
-                {labelHref
-                    ? 'Label ready. Download opens the PDF Bolesa returned.'
-                    : `Label: ${data?.labelAvailability ?? 'unavailable'}`}
-                {' · '}COD collection {data?.codCollectionStatus ?? '—'} / remittance{' '}
-                {data?.codRemittanceStatus ?? '—'}
-                {' · '}Auto-sync every 15 minutes
-            </div>
+
+            <TechnicalDetails
+                trackingNumber={trackingNumber}
+                statusCode={statusCode}
+                syncStatus={syncStatus}
+                attempt={data?.attempt}
+                codCollectionStatus={data?.codCollectionStatus}
+                codRemittanceStatus={data?.codRemittanceStatus}
+                partnerRequest={data?.partnerRequest}
+                partnerResponse={data?.partnerResponse}
+            />
+
+            <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Cancel Bolesa shipment?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            This requests cancellation for tracking {trackingNumber || fulfillmentId} in
+                            Bolesa. The action cannot be undone from this screen.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={cancel.isPending}>Keep shipment</AlertDialogCancel>
+                        <AlertDialogAction
+                            disabled={cancel.isPending}
+                            onClick={event => {
+                                event.preventDefault();
+                                cancel.mutate();
+                            }}
+                        >
+                            {cancel.isPending ? 'Cancelling…' : 'Cancel shipment'}
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
         </div>
     );
+}
+
+function TechnicalDetails({
+    trackingNumber,
+    statusCode,
+    syncStatus,
+    attempt,
+    codCollectionStatus,
+    codRemittanceStatus,
+    partnerRequest,
+    partnerResponse,
+}: {
+    trackingNumber?: string | null;
+    statusCode?: string | null;
+    syncStatus?: string | null;
+    attempt?: number;
+    codCollectionStatus?: string | null;
+    codRemittanceStatus?: string | null;
+    partnerRequest?: unknown;
+    partnerResponse?: unknown;
+}) {
+    return (
+        <Collapsible className="rounded-md border">
+            <CollapsibleTrigger className="flex w-full items-center justify-between px-3 py-2 text-left text-sm font-medium hover:bg-muted/40">
+                Technical details
+                <span className="text-xs font-normal text-muted-foreground">Admin only</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+                <dl className="grid gap-2 border-t px-3 py-3 text-sm sm:grid-cols-2">
+                    <MetaItem label="Tracking number" value={trackingNumber || '—'} mono />
+                    <MetaItem label="Bolesa status" value={statusCode || '—'} />
+                    <MetaItem label="Sync status" value={syncStatus || '—'} />
+                    <MetaItem label="Attempt" value={attempt != null ? String(attempt) : '—'} />
+                    <MetaItem label="COD collection" value={codCollectionStatus || '—'} />
+                    <MetaItem label="COD remittance" value={codRemittanceStatus || '—'} />
+                </dl>
+                {(partnerRequest || partnerResponse) && (
+                    <pre className="max-h-48 overflow-auto border-t bg-muted/30 p-3 text-xs">
+                        {JSON.stringify({ request: partnerRequest, response: partnerResponse }, null, 2)}
+                    </pre>
+                )}
+            </CollapsibleContent>
+        </Collapsible>
+    );
+}
+
+function MetaItem({
+    label,
+    value,
+    mono,
+}: {
+    label: string;
+    value: string;
+    mono?: boolean;
+}) {
+    return (
+        <div>
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className={mono ? 'font-mono text-xs' : 'font-medium'}>{value}</dd>
+        </div>
+    );
+}
+
+function StatusPill({
+    statusCode,
+    syncStatus,
+}: {
+    statusCode?: string | null;
+    syncStatus?: string | null;
+}) {
+    const label = statusCode || syncLabel(syncStatus || undefined);
+    const variant = statusBadgeVariant(statusCode, syncStatus);
+    return <Badge variant={variant}>{label}</Badge>;
+}
+
+function statusBadgeVariant(
+    statusCode?: string | null,
+    syncStatus?: string | null,
+): 'default' | 'secondary' | 'destructive' | 'success' | 'warning' {
+    const status = (statusCode || '').toUpperCase();
+    if (status === 'DELIVERED') return 'success';
+    if (status === 'CANCELED' || syncStatus === 'failed' || syncStatus === 'retry_exhausted') {
+        return 'destructive';
+    }
+    if (
+        status === 'PICKED UP' ||
+        status === 'IN TRANSIT' ||
+        status === 'OUT FOR DELIVERY' ||
+        status === 'READY FOR SHIPMENT'
+    ) {
+        return 'warning';
+    }
+    return 'secondary';
 }
 
 function httpLabelUrl(value: unknown): string | null {
@@ -1182,53 +1400,53 @@ function httpLabelUrl(value: unknown): string | null {
     return null;
 }
 
-/** Explain why Fulfillment Details may still show Pending while Bolesa has a status. */
-function fulfillmentStatusHint(statusCode: string | null | undefined): string | null {
-    if (!statusCode) {
-        return null;
-    }
-    const s = statusCode.toUpperCase();
-    if (s === 'READY FOR SHIPMENT') {
-        return 'Fulfillment Details stay Pending until the carrier marks the AWB picked up. Sync tracking to pull the latest carrier status.';
-    }
-    if (s === 'PICKED UP' || s === 'IN TRANSIT' || s === 'OUT FOR DELIVERY') {
-        return 'Fulfillment Details should move to Shipped for this Bolesa status.';
-    }
-    if (s === 'DELIVERED') {
-        return 'Fulfillment Details should move to Delivered for this Bolesa status.';
-    }
-    return null;
-}
-
 function syncLabel(status: string | undefined): string {
-    if (status === 'created') return 'created in Bolesa';
-    if (status === 'failed' || status === 'retry_exhausted') return 'not in Bolesa';
-    if (status === 'awaiting_bolesa') return 'waiting for Bolesa';
-    if (status === 'requested') return 'waiting to be sent';
-    return status ?? 'not sent yet';
+    if (status === 'created') return 'In Bolesa';
+    if (status === 'failed' || status === 'retry_exhausted') return 'Create failed';
+    if (status === 'awaiting_bolesa') return 'Waiting for Bolesa';
+    if (status === 'requested') return 'Queued';
+    if (status === 'canceled' || status === 'cancel_requested') return 'Cancel requested';
+    return status ?? 'Not sent';
 }
 
-function stepBody(step: (typeof WIZARD_STEPS)[number]['id'], order: any, shipment: any, trackingCode?: string): string {
-    const address = order?.shippingAddress ?? {};
-    const preference = order?.customFields?.paymentPreference === 'cod' ? 'Cash on delivery' : 'Prepaid';
-    const slug = shipment?.carrierServiceSlug || order?.customFields?.bolesaServiceSlug || 'Not selected';
-    if (step === 'service') {
-        return 'Domestic · Dry · Ship';
+function isTerminalStatus(status: string | null | undefined): boolean {
+    if (!status) return false;
+    const s = status.toUpperCase();
+    return s === 'DELIVERED' || s === 'RETURNED' || s === 'CANCELED' || s === 'COMPENSATED';
+}
+
+function humanizeSlug(slug: string | null | undefined): string | null {
+    if (!slug) return null;
+    const parts = slug.split('_').filter(Boolean);
+    if (!parts.length) return slug;
+    const carrier = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+    return carrier;
+}
+
+function sortTrackingEvents(events: TrackingEventRow[]): TrackingEventRow[] {
+    return [...events].sort((a, b) => {
+        const at = Date.parse(String(a.time ?? '')) || 0;
+        const bt = Date.parse(String(b.time ?? '')) || 0;
+        return bt - at;
+    });
+}
+
+/** Prefer readable carrier/Bolesa labels over numeric placeholder codes. */
+function trackingEventTitle(event: TrackingEventRow): string {
+    const code = event.statusCode?.trim();
+    if (code && !/^\d+$/.test(code)) {
+        return code;
     }
-    if (step === 'locations') {
-        const who = [address.fullName, address.city, address.countryCode].filter(Boolean).join(', ');
-        return who ? `Warehouse → ${who}` : 'Consignee address is missing';
+    return event.carrierStatus || event.description || code || 'Update';
+}
+
+async function copyText(value: string) {
+    try {
+        await navigator.clipboard.writeText(value);
+        toast.success('Copied tracking number');
+    } catch {
+        toast.error('Could not copy');
     }
-    if (step === 'carrier') {
-        return slug;
-    }
-    const lines = Array.isArray(order?.lines) ? order.lines : [];
-    const weight = lines.reduce((sum: number, line: any) => {
-        const each = Number(line?.productVariant?.customFields?.weightKg ?? 1);
-        return sum + (Number.isFinite(each) && each > 0 ? each : 1) * (line?.quantity ?? 1);
-    }, 0);
-    const tracking = shipment?.trackingNumber || trackingCode;
-    return `${preference} · ${weight || '—'} kg · 1 piece${tracking ? ` · ${tracking}` : ''}`;
 }
 
 defineDashboardExtension({

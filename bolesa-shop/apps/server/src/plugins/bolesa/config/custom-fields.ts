@@ -131,6 +131,8 @@ export function getBolesaCustomFields(): {
                 public: false,
                 nullable: true,
                 requiresPermission: Permission.ReadOrder,
+                // Shown in the Bolesa Shipping block, not the stock Fulfillment card.
+                ui: { dashboard: false },
             },
             {
                 name: 'bolesaStatus',
@@ -138,6 +140,7 @@ export function getBolesaCustomFields(): {
                 public: false,
                 nullable: true,
                 requiresPermission: Permission.ReadOrder,
+                ui: { dashboard: false },
             },
             {
                 name: 'bolesaSyncStatus',
@@ -145,6 +148,7 @@ export function getBolesaCustomFields(): {
                 public: false,
                 nullable: true,
                 requiresPermission: Permission.ReadOrder,
+                ui: { dashboard: false },
             },
             {
                 name: 'bolesaLabelAvailability',
@@ -152,12 +156,7 @@ export function getBolesaCustomFields(): {
                 public: false,
                 nullable: true,
                 requiresPermission: Permission.ReadOrder,
-                label: [
-                    {
-                        languageCode: LanguageCode.en,
-                        value: 'Bolesa label (unavailable, or url_present when Bolesa returned a label URL)',
-                    },
-                ],
+                ui: { dashboard: false },
             },
             {
                 name: 'bolesaShipmentKey',

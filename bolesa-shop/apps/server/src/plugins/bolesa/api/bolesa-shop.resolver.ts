@@ -1,10 +1,19 @@
 import { Inject } from '@nestjs/common';
 import { Args, Query, Resolver } from '@nestjs/graphql';
-import { Ctx, Logger, PaymentMethod, RequestContext, TransactionalConnection } from '@vendure/core';
+import {
+    Ctx,
+    CustomerService,
+    Logger,
+    OrderService,
+    PaymentMethod,
+    RequestContext,
+    TransactionalConnection,
+} from '@vendure/core';
 
 import { BOLESA_COD_HANDLER_CODE, BOLESA_PLUGIN_OPTIONS, loggerCtx } from '../constants';
 import { BolesaClient } from '../services/bolesa-client.service';
 import { BolesaConnectionService } from '../services/bolesa-connection.service';
+import { BolesaShipmentService } from '../services/bolesa-shipment.service';
 import { BolesaPluginOptions } from '../types';
 import {
     DEFAULT_CITY_SEARCH_RATE_LIMIT,
@@ -20,6 +29,9 @@ export class BolesaShopResolver {
         private connectionService: BolesaConnectionService,
         private client: BolesaClient,
         private db: TransactionalConnection,
+        private orderService: OrderService,
+        private customerService: CustomerService,
+        private shipmentService: BolesaShipmentService,
         @Inject(BOLESA_PLUGIN_OPTIONS) options: BolesaPluginOptions,
     ) {
         this.citySearchLimiter = new FixedWindowRateLimiter(
@@ -62,6 +74,33 @@ export class BolesaShopResolver {
             const conn = await this.connectionService.requireActive(ctx);
             return this.client.searchCities(this.connectionService.authFor(conn), args.query.trim());
         } catch {
+            return [];
+        }
+    }
+
+    /**
+     * Authenticated customer only. Empty list when the order is missing or not owned.
+     */
+    @Query()
+    async bolesaOrderShipments(@Ctx() ctx: RequestContext, @Args() args: { orderCode: string }) {
+        if (!ctx.activeUserId || !args.orderCode?.trim()) {
+            return [];
+        }
+        try {
+            const customer = await this.customerService.findOneByUserId(ctx, ctx.activeUserId);
+            if (!customer) {
+                return [];
+            }
+            const order = await this.orderService.findOneByCode(ctx, args.orderCode.trim(), ['customer']);
+            if (!order || !order.customer || String(order.customer.id) !== String(customer.id)) {
+                return [];
+            }
+            return this.shipmentService.listCustomerShipmentsForOrder(ctx, order.id);
+        } catch (err) {
+            Logger.warn(
+                `bolesaOrderShipments failed for code=${args.orderCode}: ${(err as Error)?.message}`,
+                loggerCtx,
+            );
             return [];
         }
     }
