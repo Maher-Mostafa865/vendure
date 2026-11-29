@@ -305,10 +305,10 @@ function ShipmentCard({
     }
 
     const statusTone = shipment.isDelivered
-        ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/25'
+        ? 'bg-success/15 text-success border-success/25'
         : shipment.stage === 'exception' || shipment.stage === 'cancelled'
-          ? 'bg-amber-500/15 text-amber-900 dark:text-amber-100 border-amber-500/25'
-          : 'bg-sky-500/15 text-sky-900 dark:text-sky-100 border-sky-500/25';
+          ? 'bg-warning/15 text-warning border-warning/25'
+          : 'bg-primary/10 text-primary border-primary/20';
 
     return (
         <Card

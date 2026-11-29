@@ -66,7 +66,7 @@ export function EditProfileForm({ customer }: EditProfileFormProps) {
                         </div>
                     )}
                     {state?.success && (
-                        <div className="text-sm text-green-600">
+                        <div className="text-sm text-success">
                             {t('profileUpdated')}
                         </div>
                     )}

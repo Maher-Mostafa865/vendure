@@ -1,3 +1,4 @@
+import {Suspense} from "react";
 import type {Metadata, Viewport} from "next";
 import {locale as rootLocale} from "next/root-params";
 import {hasLocale, NextIntlClientProvider} from "next-intl";
@@ -11,6 +12,7 @@ import {Toaster} from "@/components/ui/sonner";
 import {Navbar} from '@/site/navigation/navbar';
 import {Footer} from "@/site/footer";
 import {ThemeProvider} from "@/site/providers/theme-provider";
+import {StorefrontThemeStyles} from "@/site/theme/theme-style";
 import {SITE_NAME, SITE_URL} from "@/config/metadata";
 
 const geistSans = Geist({
@@ -98,6 +100,9 @@ export default async function LocaleLayout({children}: {children: React.ReactNod
             <body
                 className={`${geistSans.variable} ${geistMono.variable} ${notoArabic.variable} antialiased flex flex-col min-h-screen ${isRtlLocale(locale) ? 'font-[family-name:var(--font-arabic)]' : ''}`}
             >
+                <Suspense fallback={null}>
+                    <StorefrontThemeStyles />
+                </Suspense>
                 <NextIntlClientProvider locale={locale} messages={messages}>
                     <ThemeProvider>
                         <Navbar />

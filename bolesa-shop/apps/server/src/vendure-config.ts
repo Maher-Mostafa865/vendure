@@ -17,6 +17,7 @@ import { BolesaPlugin } from './plugins/bolesa';
 import { NestLensDevPlugin } from './plugins/nestlens/nestlens.plugin';
 import { PaymobPlugin } from './plugins/paymob';
 import { StorefrontRevalidationPlugin } from './plugins/storefront-revalidation/storefront-revalidation.plugin';
+import { StorefrontThemePlugin } from './plugins/storefront-theme';
 
 const IS_DEV = process.env.APP_ENV === 'dev';
 // nestlens@0.14 peers Nest <=11; workspace postinstall links apps/server @nestjs → Nest 12
@@ -137,6 +138,7 @@ export const config: VendureConfig = {
             },
         }),
         StorefrontRevalidationPlugin,
+        StorefrontThemePlugin,
         ...(IS_DEV && NESTLENS_ENABLED ? [NestLensDevPlugin] : []),
         DashboardPlugin.init({
             route: 'dashboard',

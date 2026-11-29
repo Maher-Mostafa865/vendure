@@ -26,7 +26,7 @@ async function VerifyPendingContent({searchParams}: {searchParams: Promise<Recor
         <Card>
             <CardContent className="pt-6 space-y-4">
                 <div className="flex justify-center">
-                    <CheckCircle className="h-16 w-16 text-green-600" />
+                    <CheckCircle className="h-16 w-16 text-success" />
                 </div>
                 <div className="space-y-2 text-center">
                     <h1 className="text-2xl font-bold">{t('pending.title')}</h1>

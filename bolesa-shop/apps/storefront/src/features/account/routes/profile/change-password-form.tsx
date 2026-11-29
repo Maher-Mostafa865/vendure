@@ -65,7 +65,7 @@ export function ChangePasswordForm() {
                         </div>
                     )}
                     {state?.success && (
-                        <div className="text-sm text-green-600">
+                        <div className="text-sm text-success">
                             {t('passwordUpdated')}
                         </div>
                     )}

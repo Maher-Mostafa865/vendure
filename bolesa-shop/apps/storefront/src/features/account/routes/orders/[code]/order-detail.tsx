@@ -169,7 +169,7 @@ export function OrderDetail({orderPromise, shipmentsPromise}: OrderDetailProps) 
                                             <span className="text-muted-foreground">
                                                 {discount.description}
                                             </span>
-                                            <span className="text-green-600 dark:text-green-400">
+                                            <span className="text-success">
                                                 -
                                                 <Price
                                                     value={discount.amountWithTax}
