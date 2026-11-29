@@ -155,7 +155,7 @@ export function getBolesaCustomFields(): {
                 label: [
                     {
                         languageCode: LanguageCode.en,
-                        value: 'Label availability (unavailable|url_present) — download not implemented until Bolesa label API',
+                        value: 'Bolesa label (unavailable, or url_present when Bolesa returned a label URL)',
                     },
                 ],
             },

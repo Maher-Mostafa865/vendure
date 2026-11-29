@@ -71,6 +71,14 @@ export const adminApiExtensions = gql`
         message: String!
     }
 
+    type BolesaTrackingEvent {
+        statusCode: String
+        carrierStatus: String
+        description: String
+        location: String
+        time: String
+    }
+
     type BolesaShipment {
         id: ID!
         createdAt: DateTime!
@@ -82,7 +90,12 @@ export const adminApiExtensions = gql`
         awbReference: String
         carrierServiceSlug: String
         statusCode: String
+        """Partner label URL. Admin only. Null when Bolesa did not return one."""
+        labelUrl: String
         labelAvailability: String!
+        """Last Partner tracking events (from refresh or reconcile)."""
+        trackingEvents: [BolesaTrackingEvent!]!
+        isDelivered: Boolean!
         syncStatus: String!
         codCollectionStatus: String!
         codRemittanceStatus: String!
@@ -163,6 +176,11 @@ export const adminApiExtensions = gql`
         bolesaRetryShipment(fulfillmentId: ID!): BolesaShipment!
         bolesaRetryCancelShipment(fulfillmentId: ID!): BolesaShipment!
         bolesaCancelShipment(fulfillmentId: ID!): BolesaShipment!
+        """
+        Pull carrier tracking via Partner GET /awbs/{tn}/tracking?refresh=true,
+        then update fulfillment custom fields and Vendure fulfillment state.
+        """
+        bolesaRefreshShipmentTracking(fulfillmentId: ID!): BolesaShipment!
         bolesaAbandonShipment(fulfillmentId: ID!): Boolean!
     }
 `;

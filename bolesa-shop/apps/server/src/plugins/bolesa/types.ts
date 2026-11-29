@@ -137,6 +137,23 @@ export interface BolesaAwb {
     meta?: Record<string, unknown>;
 }
 
+/** Partner GET /awbs/{tn}/tracking event (normalized). */
+export interface BolesaTrackingEvent {
+    statusCode: string | null;
+    carrierStatus: string | null;
+    description: string | null;
+    location: string | null;
+    time: string | null;
+}
+
+/** Partner GET /awbs/{tn}/tracking body (after success envelope unwrap). */
+export interface BolesaTrackingSnapshot {
+    trackingNumber: string;
+    statusCode: string | null;
+    isDelivered: boolean;
+    events: BolesaTrackingEvent[];
+}
+
 export interface BolesaApiErrorBody {
     success: false;
     code?: string;
@@ -162,4 +179,9 @@ export interface ApplyStatusJobData {
     channelId: ID;
     trackingNumber: string;
     observedAt?: string;
+    /**
+     * When true, Partner pulls the carrier first (`?refresh=true`, at most once per minute).
+     * Reconcile leaves this false and reads the status Bolesa already stored.
+     */
+    refresh?: boolean;
 }

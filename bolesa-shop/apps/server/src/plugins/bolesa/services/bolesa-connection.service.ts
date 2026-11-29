@@ -233,7 +233,7 @@ export class BolesaConnectionService {
             isActive: conn.isActive,
             lastVerifiedAt: conn.lastVerifiedAt,
             labelNote:
-                'Labels from Partner API label_url may be private (Phase 0: S3 403). Download requires a future Bolesa label endpoint.',
+                'The order page opens the label URL Bolesa returned with the airway bill.',
         };
     }
 

@@ -41,8 +41,8 @@ export class BolesaShipment extends VendureEntity implements ChannelAware {
     statusCode: string | null;
 
     /**
-     * Label URL from Partner API — may be private S3 (Phase 0: anonymous 403).
-     * Never expose on Shop API. Do not claim download works until Bolesa label endpoint exists.
+     * Label URL returned by the Partner with the airway bill.
+     * Admin API only. The order page opens this URL; it is not on the Shop API.
      */
     @Column({ type: 'text', nullable: true })
     labelUrl: string | null;

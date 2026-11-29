@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { Logger } from '@vendure/core';
 
-import { BolesaApiError, BolesaClient, mapServiceOption } from '../services/bolesa-client.service';
+import {
+    BolesaApiError,
+    BolesaClient,
+    mapServiceOption,
+    mapTracking,
+} from '../services/bolesa-client.service';
 
 function mockFetch(status: number, body: unknown) {
     return mock.fn(async () => ({
@@ -513,5 +518,61 @@ describe('BolesaClient', () => {
         );
         assert.equal((bodies[0] as any).allow_open, true);
         assert.equal((bodies[0] as any).cod_amount, undefined);
+    });
+
+    it('maps Partner tracking payload and refreshes with ?refresh=true', async () => {
+        const mapped = mapTracking(
+            {
+                tracking_number: '55013430883',
+                status_code: 'READY FOR SHIPMENT',
+                is_delivered: false,
+                events: [
+                    {
+                        status_code: 'READY FOR SHIPMENT',
+                        carrier_status: 'Created',
+                        description: 'AWB created',
+                        location: 'Cairo',
+                        time: '2026-11-29 10:00:00',
+                    },
+                ],
+            },
+            'fallback',
+        );
+        assert.equal(mapped.trackingNumber, '55013430883');
+        assert.equal(mapped.statusCode, 'READY FOR SHIPMENT');
+        assert.equal(mapped.isDelivered, false);
+        assert.equal(mapped.events[0]?.location, 'Cairo');
+
+        originalFetch = globalThis.fetch;
+        const fetchMock = mock.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            assert.match(url, /\/awbs\/55013430883\/tracking\?refresh=true$/);
+            return {
+                ok: true,
+                status: 200,
+                text: async () =>
+                    JSON.stringify({
+                        success: true,
+                        data: {
+                            tracking_number: '55013430883',
+                            status_code: 'IN TRANSIT',
+                            is_delivered: false,
+                            events: [
+                                {
+                                    status_code: 'IN TRANSIT',
+                                    carrier_status: 'Departed',
+                                    time: '2026-11-29 11:00:00',
+                                },
+                            ],
+                        },
+                    }),
+                headers: new Headers(),
+            };
+        }) as unknown as typeof fetch;
+        globalThis.fetch = fetchMock;
+        const client = new BolesaClient({ apiBaseUrl: auth.apiBaseUrl, encryptionSecret: 'x' });
+        const tracking = await client.getTracking(auth, '55013430883', true);
+        assert.equal(tracking.statusCode, 'IN TRANSIT');
+        assert.equal(tracking.events[0]?.carrierStatus, 'Departed');
     });
 });

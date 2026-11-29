@@ -8,8 +8,7 @@ import { createPortal } from 'react-dom';
  * - Settings page for connection status / test
  * - Order detail block: shipment sync status, errors, retry / cancel
  *
- * Labels: Phase 0 verified label_url returns 403 anonymously. UI shows
- * labelAvailability only — no download button that pretends it works.
+ * Labels: when Bolesa returns an http(s) label URL, the order page opens it.
  */
 
 const connectionQuery = `
@@ -111,8 +110,18 @@ const shipmentQuery = `
       carrierServiceSlug
       statusCode
       syncStatus
+      labelUrl
       labelAvailability
+      isDelivered
+      trackingEvents {
+        statusCode
+        carrierStatus
+        description
+        location
+        time
+      }
       lastError
+      lastStatusAt
       partnerRequest
       partnerResponse
       attempt
@@ -138,6 +147,26 @@ const cancelMutation = `
     bolesaCancelShipment(fulfillmentId: $fulfillmentId) {
       id
       syncStatus
+    }
+  }
+`;
+
+const refreshTrackingMutation = `
+  mutation BolesaRefreshTracking($fulfillmentId: ID!) {
+    bolesaRefreshShipmentTracking(fulfillmentId: $fulfillmentId) {
+      id
+      trackingNumber
+      statusCode
+      syncStatus
+      isDelivered
+      lastStatusAt
+      trackingEvents {
+        statusCode
+        carrierStatus
+        description
+        location
+        time
+      }
     }
   }
 `;
@@ -972,24 +1001,41 @@ function ShipmentCard({
             return data.bolesaShipment;
         },
     });
+    const invalidateOrderAndShipment = async () => {
+        await qc.invalidateQueries({ queryKey: ['bolesaShipment', fulfillmentId] });
+        // Fulfillment Details reads the order detail query — refresh so Status updates.
+        await qc.invalidateQueries({ queryKey: ['DetailPage'] });
+    };
     const retry = useMutation({
         mutationFn: async () => {
             const data = await adminApi<{ bolesaRetryShipment: any }>(retryMutation, { fulfillmentId });
             return data.bolesaRetryShipment;
         },
-        onSuccess: () => qc.invalidateQueries({ queryKey: ['bolesaShipment', fulfillmentId] }),
+        onSuccess: () => invalidateOrderAndShipment(),
     });
     const cancel = useMutation({
         mutationFn: async () => {
             const data = await adminApi<{ bolesaCancelShipment: any }>(cancelMutation, { fulfillmentId });
             return data.bolesaCancelShipment;
         },
-        onSuccess: () => qc.invalidateQueries({ queryKey: ['bolesaShipment', fulfillmentId] }),
+        onSuccess: () => invalidateOrderAndShipment(),
+    });
+    const refreshTracking = useMutation({
+        mutationFn: async () => {
+            const data = await adminApi<{ bolesaRefreshShipmentTracking: any }>(refreshTrackingMutation, {
+                fulfillmentId,
+            });
+            return data.bolesaRefreshShipmentTracking;
+        },
+        onSuccess: () => invalidateOrderAndShipment(),
     });
 
     const created = data?.syncStatus === 'created' && Boolean(data?.trackingNumber);
     const failed = data?.syncStatus === 'failed' || data?.syncStatus === 'retry_exhausted';
     const piecesRejected = /number of pieces|carrier_rejected/i.test(String(data?.lastError ?? ''));
+    const labelHref = httpLabelUrl(data?.labelUrl);
+    const events = Array.isArray(data?.trackingEvents) ? data.trackingEvents : [];
+    const fulfillmentHint = fulfillmentStatusHint(data?.statusCode);
 
     return (
         <div className="space-y-4 text-sm">
@@ -1000,14 +1046,40 @@ function ShipmentCard({
                         Same steps as the Bolesa wizard. This shipment is {syncLabel(data?.syncStatus)}.
                     </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                     {(failed || data?.syncStatus === 'requested') && (
                         <Button type="button" size="sm" onClick={() => retry.mutate()} disabled={retry.isPending}>
                             {failed ? 'Create AWB again' : 'Send to Bolesa'}
                         </Button>
                     )}
                     {created && (
-                        <Button type="button" size="sm" variant="secondary" onClick={() => cancel.mutate()}>
+                        <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => refreshTracking.mutate()}
+                            disabled={refreshTracking.isPending}
+                        >
+                            {refreshTracking.isPending ? 'Syncing…' : 'Sync tracking'}
+                        </Button>
+                    )}
+                    {labelHref && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => window.open(labelHref, '_blank', 'noopener,noreferrer')}
+                        >
+                            Download label
+                        </Button>
+                    )}
+                    {created && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => cancel.mutate()}
+                            disabled={cancel.isPending}
+                        >
                             Cancel Bolesa shipment
                         </Button>
                     )}
@@ -1024,6 +1096,11 @@ function ShipmentCard({
                     )}
                 </div>
             )}
+            {refreshTracking.error && (
+                <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-destructive">
+                    {(refreshTracking.error as Error).message}
+                </div>
+            )}
             {(data?.partnerRequest || data?.partnerResponse) && (
                 <pre className="max-h-64 overflow-auto rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground">
                     {JSON.stringify(
@@ -1034,8 +1111,39 @@ function ShipmentCard({
                 </pre>
             )}
             {created && (
-                <div className="rounded-md border border-border bg-muted/40 p-3">
-                    Tracking {data.trackingNumber}. Bolesa status {data.statusCode ?? '—'}.
+                <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1">
+                    <div>
+                        Tracking {data.trackingNumber}. Bolesa status {data.statusCode ?? '—'}.
+                        {data.isDelivered ? ' Delivered.' : ''}
+                    </div>
+                    {fulfillmentHint && <div className="text-muted-foreground">{fulfillmentHint}</div>}
+                    {data.lastStatusAt && (
+                        <div className="text-xs text-muted-foreground">
+                            Last sync {new Date(data.lastStatusAt).toLocaleString()}
+                        </div>
+                    )}
+                </div>
+            )}
+            {events.length > 0 && (
+                <div className="space-y-2">
+                    <div className="font-medium">Tracking history</div>
+                    <ol className="space-y-2">
+                        {events.map((event: any, index: number) => (
+                            <li
+                                key={`${event.time ?? ''}-${event.statusCode ?? ''}-${index}`}
+                                className="rounded-md border border-border p-3"
+                            >
+                                <div className="font-medium">
+                                    {event.statusCode || event.carrierStatus || 'Update'}
+                                </div>
+                                <div className="text-muted-foreground">
+                                    {[event.time, event.location, event.description || event.carrierStatus]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                </div>
+                            </li>
+                        ))}
+                    </ol>
                 </div>
             )}
             <ol className="grid gap-3 md:grid-cols-4">
@@ -1048,15 +1156,48 @@ function ShipmentCard({
                 ))}
             </ol>
             <div className="text-muted-foreground">
-                Label: {data?.labelAvailability ?? 'unavailable'}
-                {data?.labelAvailability === 'url_present'
-                    ? ' — download is unavailable until the Bolesa label endpoint exists.'
-                    : ''}
+                {labelHref
+                    ? 'Label ready. Download opens the PDF Bolesa returned.'
+                    : `Label: ${data?.labelAvailability ?? 'unavailable'}`}
                 {' · '}COD collection {data?.codCollectionStatus ?? '—'} / remittance{' '}
                 {data?.codRemittanceStatus ?? '—'}
+                {' · '}Auto-sync every 15 minutes
             </div>
         </div>
     );
+}
+
+function httpLabelUrl(value: unknown): string | null {
+    if (typeof value !== 'string' || !value.trim()) {
+        return null;
+    }
+    try {
+        const url = new URL(value.trim());
+        if (url.protocol === 'https:' || url.protocol === 'http:') {
+            return url.toString();
+        }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
+/** Explain why Fulfillment Details may still show Pending while Bolesa has a status. */
+function fulfillmentStatusHint(statusCode: string | null | undefined): string | null {
+    if (!statusCode) {
+        return null;
+    }
+    const s = statusCode.toUpperCase();
+    if (s === 'READY FOR SHIPMENT') {
+        return 'Fulfillment Details stay Pending until the carrier marks the AWB picked up. Sync tracking to pull the latest carrier status.';
+    }
+    if (s === 'PICKED UP' || s === 'IN TRANSIT' || s === 'OUT FOR DELIVERY') {
+        return 'Fulfillment Details should move to Shipped for this Bolesa status.';
+    }
+    if (s === 'DELIVERED') {
+        return 'Fulfillment Details should move to Delivered for this Bolesa status.';
+    }
+    return null;
 }
 
 function syncLabel(status: string | undefined): string {

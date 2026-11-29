@@ -96,6 +96,15 @@ export class BolesaAdminResolver {
 
     @Mutation()
     @Allow(bolesaShipmentPermission.Write)
+    async bolesaRefreshShipmentTracking(
+        @Ctx() ctx: RequestContext,
+        @Args() args: { fulfillmentId: string },
+    ) {
+        return this.shipmentService.refreshShipmentTracking(ctx, args.fulfillmentId);
+    }
+
+    @Mutation()
+    @Allow(bolesaShipmentPermission.Write)
     async bolesaAbandonShipment(@Ctx() ctx: RequestContext, @Args() args: { fulfillmentId: string }) {
         await this.shipmentService.abandonShipment(ctx, args.fulfillmentId);
         return true;

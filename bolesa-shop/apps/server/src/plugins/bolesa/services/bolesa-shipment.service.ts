@@ -37,6 +37,8 @@ import {
     ApplyStatusJobData,
     BolesaCreateAwbInput,
     BolesaPluginOptions,
+    BolesaTrackingEvent,
+    BolesaTrackingSnapshot,
     CancelAwbJobData,
     CreateAwbJobData,
     PaymentPreference,
@@ -158,10 +160,11 @@ export class BolesaShipmentService implements OnModuleInit {
     }
 
     async findByFulfillmentId(ctx: RequestContext, fulfillmentId: ID): Promise<BolesaShipment | null> {
-        return this.connection.getRepository(ctx, BolesaShipment).findOne({
+        const shipment = await this.connection.getRepository(ctx, BolesaShipment).findOne({
             where: { fulfillmentId, channelId: ctx.channelId },
             relations: { channels: true },
         });
+        return shipment ? this.presentShipment(shipment) : null;
     }
 
     async findByTracking(ctx: RequestContext, trackingNumber: string): Promise<BolesaShipment | null> {
@@ -185,7 +188,7 @@ export class BolesaShipmentService implements OnModuleInit {
         const take = options?.take ?? 50;
         const skip = options?.skip ?? 0;
         const [items, totalItems] = await qb.take(take).skip(skip).getManyAndCount();
-        return { items, totalItems };
+        return { items: items.map(s => this.presentShipment(s)), totalItems };
     }
 
     /**
@@ -1369,46 +1372,156 @@ export class BolesaShipmentService implements OnModuleInit {
         });
     }
 
+    /**
+     * Admin action: ask Partner to refresh carrier tracking (`?refresh=true`), then
+     * update BolesaShipment + fulfillment custom fields / state.
+     */
+    async refreshShipmentTracking(ctx: RequestContext, fulfillmentId: ID): Promise<BolesaShipment> {
+        const shipment = await this.connection.getRepository(ctx, BolesaShipment).findOne({
+            where: { fulfillmentId, channelId: ctx.channelId },
+        });
+        if (!shipment?.trackingNumber) {
+            throw new UserInputError('Shipment has no tracking number yet');
+        }
+        if (shipment.syncStatus !== 'created' && shipment.syncStatus !== 'cancel_requested') {
+            throw new UserInputError(`Cannot refresh tracking while sync status is ${shipment.syncStatus}`);
+        }
+        await this.applyObservedStatus({
+            channelId: ctx.channelId,
+            trackingNumber: shipment.trackingNumber,
+            refresh: true,
+        });
+        const updated = await this.findByFulfillmentId(ctx, fulfillmentId);
+        if (!updated) {
+            throw new UserInputError('Shipment not found after tracking refresh');
+        }
+        return updated;
+    }
+
+    /**
+     * Poll Partner tracking (optional carrier refresh) and move the Vendure fulfillment
+     * forward when Bolesa status maps to Shipped / Delivered / Cancelled / Returned.
+     * `READY FOR SHIPMENT` only updates custom fields — Vendure stays Pending until pickup.
+     */
     async applyObservedStatus(data: ApplyStatusJobData): Promise<void> {
         const ctx = await this.ctxForChannel(data.channelId);
         const conn = await this.connectionService.requireActive(ctx);
-        const awb = await this.client.getAwb(this.connectionService.authFor(conn), data.trackingNumber);
-        if (!awb?.statusCode) {
+        const auth = this.connectionService.authFor(conn);
+        const tracking = await this.client.getTracking(auth, data.trackingNumber, data.refresh === true);
+        const statusCode = tracking.statusCode?.trim() || null;
+        if (!statusCode) {
+            // Fall back to AWB show when tracking has no status yet.
+            const awb = await this.client.getAwb(auth, data.trackingNumber);
+            if (!awb?.statusCode) {
+                return;
+            }
+            await this.commitObservedStatus(ctx, data.trackingNumber, {
+                statusCode: awb.statusCode,
+                observedAt: data.observedAt ? new Date(data.observedAt) : new Date(),
+                rawPayload: { awb, tracking },
+                labelUrl: awb.labelUrl ?? null,
+                trackingSnapshot: tracking.events.length ? tracking : undefined,
+            });
             return;
         }
-        const observedAt = data.observedAt ? new Date(data.observedAt) : new Date();
+        await this.commitObservedStatus(ctx, data.trackingNumber, {
+            statusCode,
+            observedAt: data.observedAt ? new Date(data.observedAt) : new Date(),
+            rawPayload: { tracking },
+            trackingSnapshot: tracking,
+        });
+        // Keep label URL in sync when Partner has one on the AWB show endpoint.
+        if (data.refresh) {
+            try {
+                const awb = await this.client.getAwb(auth, data.trackingNumber);
+                const labelUrl = awb?.labelUrl ?? null;
+                if (labelUrl) {
+                    await this.connection.withTransaction(ctx, async txCtx => {
+                        const shipment = await this.connection.getRepository(txCtx, BolesaShipment).findOne({
+                            where: { trackingNumber: data.trackingNumber, channelId: txCtx.channelId },
+                        });
+                        if (!shipment || shipment.labelUrl === labelUrl) {
+                            return;
+                        }
+                        shipment.labelUrl = labelUrl;
+                        shipment.labelAvailability = 'url_present';
+                        await this.connection.getRepository(txCtx, BolesaShipment).save(shipment);
+                        await this.patchFulfillment(txCtx, shipment.fulfillmentId, {
+                            bolesaLabelAvailability: shipment.labelAvailability,
+                        });
+                    });
+                }
+            } catch (e: any) {
+                Logger.warn(
+                    `Tracking refreshed for ${data.trackingNumber}; label lookup failed: ${e?.message}`,
+                    loggerCtx,
+                );
+            }
+        }
+    }
 
+    private async commitObservedStatus(
+        ctx: RequestContext,
+        trackingNumber: string,
+        input: {
+            statusCode: string;
+            observedAt: Date;
+            rawPayload: unknown;
+            labelUrl?: string | null;
+            trackingSnapshot?: BolesaTrackingSnapshot;
+        },
+    ): Promise<void> {
         await this.connection.withTransaction(ctx, async txCtx => {
             const shipment = await this.connection
                 .getRepository(txCtx, BolesaShipment)
                 .createQueryBuilder('s')
                 .setLock('pessimistic_write')
                 .where('s.trackingNumber = :tn AND s.channelId = :channelId', {
-                    tn: data.trackingNumber,
+                    tn: trackingNumber,
                     channelId: txCtx.channelId,
                 })
                 .getOne();
             if (!shipment) {
                 return;
             }
-            if (shouldIgnoreAsStale(awb.statusCode!, shipment.statusCode, observedAt, shipment.lastStatusAt)) {
+            if (
+                shouldIgnoreAsStale(
+                    input.statusCode,
+                    shipment.statusCode,
+                    input.observedAt,
+                    shipment.lastStatusAt,
+                )
+            ) {
+                // Still refresh stored events when Partner returned a newer timeline.
+                if (input.trackingSnapshot) {
+                    shipment.rawLastPayload = mergeTrackingPayload(
+                        shipment.rawLastPayload,
+                        input.trackingSnapshot,
+                        input.rawPayload,
+                    );
+                    await this.connection.getRepository(txCtx, BolesaShipment).save(shipment);
+                }
                 return;
             }
 
-            shipment.statusCode = awb.statusCode!;
-            shipment.lastStatusAt = observedAt;
-            shipment.rawLastPayload = awb;
-            if (awb.labelUrl) {
-                shipment.labelUrl = awb.labelUrl;
+            shipment.statusCode = input.statusCode;
+            shipment.lastStatusAt = input.observedAt;
+            shipment.rawLastPayload = mergeTrackingPayload(
+                shipment.rawLastPayload,
+                input.trackingSnapshot,
+                input.rawPayload,
+            );
+            if (input.labelUrl) {
+                shipment.labelUrl = input.labelUrl;
                 shipment.labelAvailability = 'url_present';
             }
             await this.connection.getRepository(txCtx, BolesaShipment).save(shipment);
             await this.patchFulfillment(txCtx, shipment.fulfillmentId, {
-                bolesaStatus: awb.statusCode,
+                bolesaStatus: input.statusCode,
                 bolesaLabelAvailability: shipment.labelAvailability,
             });
 
-            const target = mapBolesaStatusToFulfillmentTarget(awb.statusCode!);
+            const target = mapBolesaStatusToFulfillmentTarget(input.statusCode);
             if (target === 'Delivered') {
                 await this.settleCodPaymentIfNeeded(txCtx, shipment.orderId);
                 shipment.codCollectionStatus = 'collected';
@@ -1428,6 +1541,18 @@ export class BolesaShipmentService implements OnModuleInit {
                 await this.cancelCodPaymentIfNeeded(txCtx, shipment.orderId);
                 await this.orderService.transitionFulfillmentToState(txCtx, shipment.fulfillmentId, 'Returned');
             }
+        });
+    }
+
+    /** Attach trackingEvents / isDelivered for Admin GraphQL (from last Partner payload). */
+    private presentShipment(shipment: BolesaShipment): BolesaShipment & {
+        trackingEvents: BolesaTrackingEvent[];
+        isDelivered: boolean;
+    } {
+        const stored = readStoredTracking(shipment.rawLastPayload);
+        return Object.assign(shipment, {
+            trackingEvents: stored?.events ?? [],
+            isDelivered: stored?.isDelivered === true,
         });
     }
 
@@ -1682,7 +1807,6 @@ export class BolesaShipmentService implements OnModuleInit {
         shipment.syncStatus = 'created';
         shipment.lastError = null;
         shipment.lastStatusAt = new Date();
-        // Phase 0: label_url may be private S3 (403). Never claim download works.
         if (awb.labelUrl) {
             shipment.labelUrl = awb.labelUrl;
             shipment.labelAvailability = 'url_present';
@@ -1925,4 +2049,39 @@ export class BolesaShipmentService implements OnModuleInit {
                 (codCodes.has(payment.method) || this.isBolesaCodPayment(payment)),
         );
     }
+}
+
+function readStoredTracking(raw: unknown): BolesaTrackingSnapshot | undefined {
+    if (!raw || typeof raw !== 'object') {
+        return undefined;
+    }
+    const tracking = (raw as { tracking?: unknown }).tracking;
+    if (!tracking || typeof tracking !== 'object') {
+        return undefined;
+    }
+    const row = tracking as Partial<BolesaTrackingSnapshot>;
+    return {
+        trackingNumber: String(row.trackingNumber ?? ''),
+        statusCode: row.statusCode ?? null,
+        isDelivered: row.isDelivered === true,
+        events: Array.isArray(row.events) ? row.events : [],
+    };
+}
+
+function mergeTrackingPayload(
+    previous: unknown,
+    tracking: BolesaTrackingSnapshot | undefined,
+    rawPayload: unknown,
+): unknown {
+    const base =
+        previous && typeof previous === 'object' && !Array.isArray(previous)
+            ? { ...(previous as Record<string, unknown>) }
+            : {};
+    if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+        Object.assign(base, rawPayload as Record<string, unknown>);
+    }
+    if (tracking) {
+        base.tracking = tracking;
+    }
+    return base;
 }

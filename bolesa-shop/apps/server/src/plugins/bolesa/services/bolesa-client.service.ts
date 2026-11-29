@@ -10,6 +10,8 @@ import {
     BolesaCreateAwbInput,
     BolesaPluginOptions,
     BolesaServiceOption,
+    BolesaTrackingEvent,
+    BolesaTrackingSnapshot,
 } from '../types';
 import { finitePrice, pricePresence, PricePresence } from '../util/shipping-diagnostics';
 
@@ -259,9 +261,25 @@ export class BolesaClient {
         };
     }
 
-    async getTracking(auth: BolesaRequestAuth, trackingNumber: string, refresh = false): Promise<unknown> {
+    /**
+     * Partner tracking history. `refresh=true` asks Bolesa to poll the carrier first
+     * (rate-limited to once per 60s per AWB on the Partner side).
+     */
+    async getTracking(
+        auth: BolesaRequestAuth,
+        trackingNumber: string,
+        refresh = false,
+    ): Promise<BolesaTrackingSnapshot> {
         const q = refresh ? '?refresh=true' : '';
-        return this.request(auth, 'GET', `/awbs/${encodeURIComponent(trackingNumber)}/tracking${q}`);
+        const data = await this.request<any>(
+            auth,
+            'GET',
+            `/awbs/${encodeURIComponent(trackingNumber)}/tracking${q}`,
+            undefined,
+            undefined,
+            refresh ? 60_000 : 15_000,
+        );
+        return mapTracking(data, trackingNumber);
     }
 
     private async request<T>(
@@ -512,4 +530,41 @@ function mapAwb(row: any): BolesaAwb {
         issuingFees: row.issuing_fees ?? row.issuingFees,
         meta: row.meta,
     };
+}
+
+export function mapTracking(row: any, fallbackTrackingNumber = ''): BolesaTrackingSnapshot {
+    const eventsRaw = Array.isArray(row?.events)
+        ? row.events
+        : Array.isArray(row?.tracking_records)
+          ? row.tracking_records
+          : [];
+    return {
+        trackingNumber: String(row?.tracking_number ?? row?.trackingNumber ?? fallbackTrackingNumber),
+        statusCode: (row?.status_code ?? row?.statusCode ?? null) as string | null,
+        isDelivered: Boolean(row?.is_delivered ?? row?.isDelivered),
+        events: eventsRaw
+            .map(mapTrackingEvent)
+            .filter(
+                (event: BolesaTrackingEvent) =>
+                    Boolean(event.statusCode || event.carrierStatus || event.time),
+            ),
+    };
+}
+
+function mapTrackingEvent(row: any): BolesaTrackingEvent {
+    return {
+        statusCode: nullableString(row?.status_code ?? row?.statusCode ?? row?.bolesa_status_code),
+        carrierStatus: nullableString(row?.carrier_status ?? row?.carrierStatus ?? row?.status),
+        description: nullableString(row?.description ?? row?.details),
+        location: nullableString(row?.location ?? row?.city),
+        time: nullableString(row?.time ?? row?.date),
+    };
+}
+
+function nullableString(value: unknown): string | null {
+    if (typeof value !== 'string') {
+        return null;
+    }
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
 }

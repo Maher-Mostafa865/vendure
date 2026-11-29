@@ -6,7 +6,8 @@ import { BolesaShipmentService } from './bolesa-shipment.service';
 
 /**
  * Recovers orphaned create/cancel outbox rows (no Partner API), then polls open
- * shipments for forward-only status updates. Webhooks are Phase 2.
+ * shipments via Partner GET /awbs/{tn}/tracking (stored status, no carrier refresh).
+ * Admins can force a carrier pull with bolesaRefreshShipmentTracking.
  */
 export const bolesaReconcileTask = new ScheduledTask({
     id: 'bolesa-reconcile-shipments',
