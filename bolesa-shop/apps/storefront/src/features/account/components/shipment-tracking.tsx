@@ -1,21 +1,25 @@
 'use client';
 
-import {useEffect, useId, useMemo, useState} from 'react';
+import {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {
     Check,
     CheckCircle2,
+    ChevronDown,
     Circle,
     Copy,
     MapPin,
     Package,
     PackageCheck,
+    PlaneTakeoff,
     Truck,
     AlertTriangle,
+    Warehouse,
 } from 'lucide-react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
-import {Card, CardContent, CardHeader, CardTitle} from '@/components/ui/card';
+import {Card, CardContent} from '@/components/ui/card';
+import {Separator} from '@/components/ui/separator';
 import {
     Tooltip,
     TooltipContent,
@@ -24,6 +28,7 @@ import {
 } from '@/components/ui/tooltip';
 import {cn} from '@/lib/utils';
 import {formatDate} from '@/platform/i18n/format';
+import {toIntlLocale} from '@/platform/i18n/locale-utils';
 import {
     type BolesaCustomerShipment,
     type BolesaCustomerTrackingEvent,
@@ -38,15 +43,64 @@ interface ShipmentTrackingProps {
     orderCreatedAt: string;
 }
 
-function formatEventTime(value: string | null | undefined, locale: string): string {
+const HISTORY_PREVIEW = 1;
+
+function parseEventMs(value: string | null | undefined): number | null {
     if (!value) {
-        return '';
+        return null;
     }
-    const ms = Date.parse(value);
-    if (!Number.isFinite(ms)) {
-        return value;
+    const normalized = value.includes('T') ? value : value.replace(' ', 'T');
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) ? ms : null;
+}
+
+function formatEventDate(value: string | null | undefined, locale: string): string {
+    const ms = parseEventMs(value);
+    if (ms == null) {
+        return value?.trim() || '';
     }
     return formatDate(new Date(ms).toISOString(), 'long', locale);
+}
+
+function formatEventDateTime(value: string | null | undefined, locale: string): string {
+    const ms = parseEventMs(value);
+    if (ms == null) {
+        return value?.trim() || '';
+    }
+    return new Date(ms).toLocaleString(toIntlLocale(locale), {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+    });
+}
+
+function eventIcon(event: BolesaCustomerTrackingEvent, className?: string) {
+    const cls = cn('h-3.5 w-3.5', className);
+    const blob = `${event.title} ${event.description ?? ''}`.toLowerCase();
+    if (event.stage === 'delivered' || blob.includes('successfully delivered')) {
+        return <CheckCircle2 className={cls} />;
+    }
+    if (event.stage === 'out_for_delivery' || blob.includes('delivering')) {
+        return <Truck className={cls} />;
+    }
+    if (blob.includes('departure') || blob.includes('departed') || blob.includes('loaded')) {
+        return <PlaneTakeoff className={cls} />;
+    }
+    if (blob.includes('arrival') || blob.includes('arrived')) {
+        return <Warehouse className={cls} />;
+    }
+    if (blob.includes('picked') || event.stage === 'in_transit') {
+        return <Package className={cls} />;
+    }
+    if (event.stage === 'created') {
+        return <PackageCheck className={cls} />;
+    }
+    if (event.stage === 'exception' || event.stage === 'returned' || event.stage === 'cancelled') {
+        return <AlertTriangle className={cls} />;
+    }
+    return <Circle className={cls} />;
 }
 
 function stageIcon(stage: CustomerShipmentStage, className?: string) {
@@ -57,7 +111,6 @@ function stageIcon(stage: CustomerShipmentStage, className?: string) {
         case 'created':
             return <PackageCheck className={cls} />;
         case 'in_transit':
-            return <Truck className={cls} />;
         case 'out_for_delivery':
             return <Truck className={cls} />;
         case 'delivered':
@@ -69,6 +122,36 @@ function stageIcon(stage: CustomerShipmentStage, className?: string) {
         default:
             return <Circle className={cls} />;
     }
+}
+
+function stageState(
+    stage: CustomerShipmentStage,
+    currentStage: CustomerShipmentStage,
+    currentRank: number,
+    isDelivered: boolean,
+): 'complete' | 'current' | 'upcoming' {
+    const rank = STAGE_RANK[stage];
+    if (isDelivered) {
+        return rank <= STAGE_RANK.delivered ? 'complete' : 'upcoming';
+    }
+    if (stage === currentStage) {
+        return 'current';
+    }
+    if (currentStage === 'exception' && stage === 'in_transit') {
+        return 'current';
+    }
+    if (rank < currentRank) {
+        return 'complete';
+    }
+    return 'upcoming';
+}
+
+/** First carrier event that maps to a timeline stage (newest first list). */
+function eventForStage(
+    events: BolesaCustomerTrackingEvent[],
+    stage: CustomerShipmentStage,
+): BolesaCustomerTrackingEvent | undefined {
+    return events.find(e => e.stage === stage);
 }
 
 export function ShipmentTracking({shipments, orderCode, orderCreatedAt}: ShipmentTrackingProps) {
@@ -125,10 +208,14 @@ function ShipmentCard({
     const [selectedStage, setSelectedStage] = useState<CustomerShipmentStage | null>(null);
     const [copied, setCopied] = useState(false);
     const [entered, setEntered] = useState(false);
+    const [historyExpanded, setHistoryExpanded] = useState(false);
+    const historySectionRef = useRef<HTMLDivElement>(null);
     const progressId = useId();
 
     const currentRank = STAGE_RANK[shipment.stage] ?? 0;
-    const progressPct = Math.min(100, Math.max(0, (currentRank / (TIMELINE_STAGES.length - 1)) * 100));
+    const progressPct = shipment.isDelivered
+        ? 100
+        : Math.min(100, Math.max(0, (currentRank / (TIMELINE_STAGES.length - 1)) * 100));
 
     useEffect(() => {
         const reduce =
@@ -143,6 +230,8 @@ function ShipmentCard({
     }, []);
 
     const events = shipment.trackingEvents;
+    const latestEvent = events[0] ?? null;
+
     const highlightedEvents = useMemo(() => {
         if (!selectedStage) {
             return events;
@@ -151,12 +240,56 @@ function ShipmentCard({
         return matching.length ? matching : events;
     }, [events, selectedStage]);
 
-    const [historyExpanded, setHistoryExpanded] = useState(false);
-    const visibleEvents = historyExpanded ? highlightedEvents : highlightedEvents.slice(0, 4);
-    const hasMore = highlightedEvents.length > 4;
+    const visibleEvents = historyExpanded
+        ? highlightedEvents
+        : highlightedEvents.slice(0, HISTORY_PREVIEW);
+    const hasMore = highlightedEvents.length > HISTORY_PREVIEW;
 
-    const lastLocation = events.find(e => e.location?.trim())?.location ?? null;
-    const lastUpdate = shipment.lastStatusAt || events[0]?.time || null;
+    const lastLocation =
+        latestEvent?.location?.trim() ||
+        events.find(e => e.location?.trim())?.location ||
+        null;
+
+    const carrierDeliveredAt =
+        events.find(e => e.stage === 'delivered')?.time ||
+        (shipment.isDelivered ? latestEvent?.time : null) ||
+        null;
+
+    /**
+     * Latest update headline: prefer the carrier event title (already normalized),
+     * but when status is delivered keep the authoritative stage label if titles diverge.
+     */
+    const latestHeadline = (() => {
+        if (!latestEvent) {
+            return null;
+        }
+        if (
+            (shipment.isDelivered || shipment.stage === 'delivered') &&
+            latestEvent.stage === 'delivered'
+        ) {
+            return t('stages.delivered');
+        }
+        return latestEvent.title;
+    })();
+
+    function selectStage(stage: CustomerShipmentStage | null) {
+        const next = selectedStage === stage ? null : stage;
+        setSelectedStage(next);
+        if (next) {
+            const hasEvents = events.some(e => e.stage === next);
+            if (hasEvents) {
+                setHistoryExpanded(true);
+                requestAnimationFrame(() => {
+                    historySectionRef.current?.scrollIntoView({
+                        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                            ? 'auto'
+                            : 'smooth',
+                        block: 'nearest',
+                    });
+                });
+            }
+        }
+    }
 
     async function copyTracking() {
         if (!shipment.trackingNumber) {
@@ -172,91 +305,135 @@ function ShipmentCard({
     }
 
     const statusTone = shipment.isDelivered
-        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+        ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/25'
         : shipment.stage === 'exception' || shipment.stage === 'cancelled'
-          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
-          : 'bg-sky-500/15 text-sky-800 dark:text-sky-200';
+          ? 'bg-amber-500/15 text-amber-900 dark:text-amber-100 border-amber-500/25'
+          : 'bg-sky-500/15 text-sky-900 dark:text-sky-100 border-sky-500/25';
 
     return (
         <Card
             className={cn(
-                'overflow-hidden transition-all duration-500',
-                entered ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0',
+                'overflow-hidden border-border/80 shadow-sm transition-[opacity,transform] duration-500',
+                entered ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0',
                 'motion-reduce:translate-y-0 motion-reduce:opacity-100 motion-reduce:transition-none',
             )}
         >
-            <CardHeader className="space-y-3 pb-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                        <CardTitle className="text-lg">
-                            {total > 1
-                                ? t('shipmentN', {n: index + 1})
-                                : t('shipmentTracking')}
-                        </CardTitle>
-                        <p className="mt-1 text-sm text-muted-foreground">
-                            {t('orderRef', {code: orderCode})}
-                        </p>
+            <CardContent className="space-y-5 p-5 sm:p-6">
+                {/* Status + latest carrier update */}
+                <div className="space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                                {total > 1
+                                    ? t('shipmentN', {n: index + 1})
+                                    : t('shipmentTracking')}
+                            </p>
+                            <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                                {t(`stages.${shipment.stage}` as 'stages.delivered')}
+                            </h2>
+                            <p className="text-sm text-muted-foreground">
+                                {t('orderRef', {code: orderCode})}
+                                {shipment.carrierName ? ` · ${shipment.carrierName}` : ''}
+                            </p>
+                        </div>
+                        <Badge
+                            className={cn('border text-xs font-medium', statusTone)}
+                            variant="secondary"
+                        >
+                            {shipment.statusLabel ||
+                                t(`stages.${shipment.stage}` as 'stages.delivered')}
+                        </Badge>
                     </div>
-                    <Badge className={cn('text-xs font-medium', statusTone)} variant="secondary">
-                        {t(`stages.${shipment.stage}` as 'stages.delivered')}
-                    </Badge>
+
+                    {latestEvent && latestHeadline ? (
+                        <div className="rounded-xl border bg-muted/30 p-4">
+                            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                                {t('latestUpdate')}
+                            </p>
+                            <p className="mt-1 text-sm font-semibold">{latestHeadline}</p>
+                            {latestEvent.description &&
+                                latestEvent.description !== latestHeadline &&
+                                latestEvent.description !== latestEvent.title && (
+                                    <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                                        {latestEvent.description}
+                                    </p>
+                                )}
+                            {latestEvent.description &&
+                                latestEvent.description === latestEvent.title &&
+                                latestEvent.title !== latestHeadline && (
+                                    <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                                        {latestEvent.description}
+                                    </p>
+                                )}
+                            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                                {latestEvent.time && (
+                                    <span>{formatEventDateTime(latestEvent.time, locale)}</span>
+                                )}
+                                {lastLocation && (
+                                    <span className="inline-flex items-center gap-1">
+                                        <MapPin className="h-3 w-3 shrink-0" aria-hidden />
+                                        <span>
+                                            {t('lastLocation')}: {lastLocation}
+                                        </span>
+                                    </span>
+                                )}
+                                {shipment.carrierName && (
+                                    <span>
+                                        {t('carrier')}: {shipment.carrierName}
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                    ) : null}
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <Meta
-                        label={t('status')}
-                        value={t(`stages.${shipment.stage}` as 'stages.delivered')}
-                        hint={shipment.statusLabel}
-                    />
-                    <Meta
-                        label={t('carrier')}
-                        value={shipment.carrierName || t('carrierUnknown')}
-                    />
-                    <Meta
-                        label={t('trackingNumber')}
-                        value={shipment.trackingNumber || t('trackingPending')}
-                        mono={Boolean(shipment.trackingNumber)}
-                    />
-                    <Meta
-                        label={shipment.isDelivered ? t('deliveredOn') : t('lastUpdate')}
-                        value={
-                            lastUpdate
-                                ? formatEventTime(lastUpdate, locale)
-                                : formatEventTime(orderCreatedAt, locale)
-                        }
-                    />
-                </div>
+                <Separator />
 
-                {lastLocation && (
-                    <p className="flex items-start gap-2 text-sm text-muted-foreground">
-                        <MapPin className="mt-0.5 h-4 w-4 shrink-0" />
-                        <span>
-                            <span className="font-medium text-foreground">{t('lastLocation')}: </span>
-                            {lastLocation}
-                        </span>
-                    </p>
-                )}
-
-                <div className="flex flex-wrap gap-2">
+                {/* Tracking number */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1">
+                        <p className="text-xs text-muted-foreground">{t('trackingNumber')}</p>
+                        <p className="font-mono text-sm font-medium tracking-wide">
+                            {shipment.trackingNumber || t('trackingPending')}
+                        </p>
+                        {shipment.isDelivered && carrierDeliveredAt && (
+                            <p className="text-xs text-muted-foreground">
+                                {t('carrierDeliveredOn', {
+                                    date: formatEventDate(carrierDeliveredAt, locale),
+                                })}
+                            </p>
+                        )}
+                        {!shipment.isDelivered && latestEvent?.time && (
+                            <p className="text-xs text-muted-foreground">
+                                {t('lastUpdate')}: {formatEventDateTime(latestEvent.time, locale)}
+                            </p>
+                        )}
+                    </div>
                     {shipment.trackingNumber && (
-                        <Button type="button" size="sm" variant="outline" onClick={copyTracking}>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="shrink-0 transition-colors hover:bg-muted"
+                            onClick={copyTracking}
+                        >
                             {copied ? (
                                 <>
-                                    <Check className="mr-1.5 h-3.5 w-3.5" />
+                                    <Check className="me-1.5 h-3.5 w-3.5" />
                                     {t('copied')}
                                 </>
                             ) : (
                                 <>
-                                    <Copy className="mr-1.5 h-3.5 w-3.5" />
+                                    <Copy className="me-1.5 h-3.5 w-3.5" />
                                     {t('copyTracking')}
                                 </>
                             )}
                         </Button>
                     )}
                 </div>
-            </CardHeader>
 
-            <CardContent className="space-y-6">
+                <Separator />
+
                 <ShipmentTimeline
                     progressId={progressId}
                     currentStage={shipment.stage}
@@ -264,60 +441,47 @@ function ShipmentCard({
                     progressPct={progressPct}
                     entered={entered}
                     selectedStage={selectedStage}
-                    onSelect={setSelectedStage}
+                    onSelect={selectStage}
                     orderCreatedAt={orderCreatedAt}
                     shipment={shipment}
                 />
 
                 {shipment.items.length > 0 && (
-                    <div>
-                        <h3 className="mb-2 text-sm font-semibold">{t('inThisShipment')}</h3>
-                        <ul className="space-y-1 text-sm text-muted-foreground">
-                            {shipment.items.map(item => (
-                                <li key={`${shipment.id}-${item.orderLineId}`}>
-                                    {item.name}
-                                    <span className="text-foreground/70"> × {item.quantity}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
+                    <>
+                        <Separator />
+                        <div>
+                            <h3 className="mb-2 text-sm font-semibold">{t('inThisShipment')}</h3>
+                            <ul className="space-y-1.5 text-sm text-muted-foreground">
+                                {shipment.items.map(item => (
+                                    <li
+                                        key={`${shipment.id}-${item.orderLineId}`}
+                                        className="flex justify-between gap-3"
+                                    >
+                                        <span className="text-foreground/90">{item.name}</span>
+                                        <span className="shrink-0 tabular-nums">× {item.quantity}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    </>
                 )}
 
-                <TrackingHistory
-                    events={visibleEvents}
-                    allCount={highlightedEvents.length}
-                    hasMore={hasMore}
-                    expanded={historyExpanded}
-                    onToggle={() => setHistoryExpanded(v => !v)}
-                    selectedStage={selectedStage}
-                    lastStatusAt={shipment.lastStatusAt}
-                />
+                <Separator />
+
+                <div ref={historySectionRef}>
+                    <TrackingHistory
+                        events={visibleEvents}
+                        allCount={highlightedEvents.length}
+                        hasMore={hasMore}
+                        expanded={historyExpanded}
+                        onToggle={() => setHistoryExpanded(v => !v)}
+                        selectedStage={selectedStage}
+                        lastStatusAt={shipment.lastStatusAt}
+                        showLatestHighlight={!selectedStage}
+                    />
+                </div>
             </CardContent>
         </Card>
-    );
-}
-
-function Meta({
-    label,
-    value,
-    hint,
-    mono,
-}: {
-    label: string;
-    value: string;
-    hint?: string;
-    mono?: boolean;
-}) {
-    return (
-        <div className="rounded-lg bg-muted/40 px-3 py-2">
-            <p className="text-xs text-muted-foreground">{label}</p>
-            <p className={cn('mt-0.5 text-sm font-medium', mono && 'font-mono text-xs sm:text-sm')}>
-                {value}
-            </p>
-            {hint && hint !== value && (
-                <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
-            )}
-        </div>
     );
 }
 
@@ -346,6 +510,7 @@ function ShipmentTimeline({
     const locale = useLocale();
     const isTerminalAlt =
         currentStage === 'cancelled' || currentStage === 'returned' || currentStage === 'exception';
+    const isDelivered = shipment.isDelivered;
 
     return (
         <div>
@@ -355,161 +520,230 @@ function ShipmentTimeline({
                     {t(`altNote.${currentStage}` as 'altNote.exception')}
                 </p>
             )}
+            {isDelivered && (
+                <p className="mb-3 text-sm text-muted-foreground">{t('journeyComplete')}</p>
+            )}
 
-            {/* Desktop / tablet horizontal */}
             <TooltipProvider delay={200}>
-                <div className="relative hidden sm:block">
-                    <div className="absolute top-4 right-4 left-4 h-0.5 rounded bg-muted" aria-hidden />
-                    <div
-                        id={progressId}
-                        className={cn(
-                            'absolute top-4 left-4 h-0.5 rounded bg-primary transition-[width] duration-700 ease-out',
-                            'motion-reduce:transition-none',
-                        )}
-                        style={{width: `calc(${entered ? progressPct : 0}% - 0px)`, maxWidth: 'calc(100% - 2rem)'}}
-                        aria-hidden
-                    />
-                    <ol className="relative z-10 flex justify-between gap-1">
-                        {TIMELINE_STAGES.map(stage => {
-                            const rank = STAGE_RANK[stage];
-                            const complete = rank < currentRank || (rank === currentRank && shipment.isDelivered && stage === 'delivered');
-                            const current = stage === currentStage || (currentStage === 'exception' && stage === 'in_transit' && rank === currentRank);
-                            const upcoming = rank > currentRank;
-                            const selected = selectedStage === stage;
-                            const stageEvent = shipment.trackingEvents.find(e => e.stage === stage);
-                            const dateLabel =
-                                stage === 'placed'
-                                    ? formatEventTime(orderCreatedAt, locale)
-                                    : stageEvent?.time
-                                      ? formatEventTime(stageEvent.time, locale)
-                                      : current && shipment.lastStatusAt
-                                        ? formatEventTime(shipment.lastStatusAt, locale)
-                                        : '';
+                <div className="relative -mx-1 hidden overflow-x-auto px-1 sm:block">
+                    <div className="relative min-w-[28rem]">
+                        <div
+                            className="absolute top-4 start-6 end-6 h-0.5 rounded bg-muted"
+                            aria-hidden
+                        />
+                        <div
+                            id={progressId}
+                            className={cn(
+                                'absolute top-4 start-6 h-0.5 rounded bg-primary transition-[width] duration-700 ease-out',
+                                'motion-reduce:transition-none',
+                            )}
+                            style={{
+                                width: entered
+                                    ? `calc((100% - 3rem) * ${progressPct / 100})`
+                                    : '0px',
+                            }}
+                            aria-hidden
+                        />
+                        <ol className="relative z-10 flex justify-between">
+                            {TIMELINE_STAGES.map(stage => {
+                                const state = stageState(
+                                    stage,
+                                    currentStage,
+                                    currentRank,
+                                    isDelivered,
+                                );
+                                const selected = selectedStage === stage;
+                                const stageEvent = eventForStage(shipment.trackingEvents, stage);
+                                const carrierReported = Boolean(stageEvent) || stage === 'placed';
+                                const dateLabel =
+                                    stage === 'placed'
+                                        ? formatEventDate(orderCreatedAt, locale)
+                                        : stageEvent?.time
+                                          ? formatEventDate(stageEvent.time, locale)
+                                          : '';
 
-                            return (
-                                <li key={stage} className="flex w-1/5 flex-col items-center text-center">
-                                    <Tooltip>
-                                        <TooltipTrigger
-                                            render={
-                                                <button
-                                                    type="button"
-                                                    className={cn(
-                                                        'relative flex h-8 w-8 items-center justify-center rounded-full border-2 transition-transform',
-                                                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                                        complete && 'border-primary bg-primary text-primary-foreground',
-                                                        current &&
-                                                            !complete &&
-                                                            'border-primary bg-background text-primary shadow-[0_0_0_4px] shadow-primary/20',
-                                                        upcoming && 'border-muted-foreground/30 bg-muted text-muted-foreground',
-                                                        selected && 'scale-110',
-                                                        'motion-reduce:transition-none',
-                                                    )}
-                                                    aria-pressed={selected}
-                                                    aria-label={t(`stages.${stage}` as 'stages.placed')}
-                                                    onClick={() =>
-                                                        onSelect(selectedStage === stage ? null : stage)
-                                                    }
-                                                >
-                                                    {complete ? (
-                                                        <Check className="h-3.5 w-3.5" />
-                                                    ) : (
-                                                        stageIcon(stage, 'h-3.5 w-3.5')
-                                                    )}
-                                                    {current && !complete && (
-                                                        <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-primary/30 motion-reduce:hidden" />
-                                                    )}
-                                                </button>
-                                            }
-                                        />
-                                        <TooltipContent className="max-w-xs text-left">
-                                            <p className="font-medium">
-                                                {t(`stages.${stage}` as 'stages.placed')}
-                                            </p>
-                                            {dateLabel && (
-                                                <p className="text-xs opacity-90">{dateLabel}</p>
-                                            )}
-                                            {stageEvent?.description && (
-                                                <p className="mt-1 text-xs opacity-90">
-                                                    {stageEvent.description}
-                                                </p>
-                                            )}
-                                        </TooltipContent>
-                                    </Tooltip>
-                                    <button
-                                        type="button"
-                                        className={cn(
-                                            'mt-2 text-xs font-medium',
-                                            (complete || current) && 'text-foreground',
-                                            upcoming && 'text-muted-foreground',
-                                            selected && 'underline',
-                                        )}
-                                        onClick={() =>
-                                            onSelect(selectedStage === stage ? null : stage)
-                                        }
+                                return (
+                                    <li
+                                        key={stage}
+                                        className="flex w-1/5 flex-col items-center px-1 text-center"
                                     >
-                                        {t(`stages.${stage}` as 'stages.placed')}
-                                    </button>
-                                    {dateLabel && (
-                                        <p className="mt-0.5 max-w-[7rem] text-[10px] leading-tight text-muted-foreground">
-                                            {dateLabel}
-                                        </p>
-                                    )}
-                                </li>
-                            );
-                        })}
-                    </ol>
+                                        <Tooltip>
+                                            <TooltipTrigger
+                                                render={
+                                                    <button
+                                                        type="button"
+                                                        className={cn(
+                                                            'relative flex h-8 w-8 items-center justify-center rounded-full border-2 transition-[transform,box-shadow,background-color,border-color] duration-200',
+                                                            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                                                            'hover:scale-105 motion-reduce:hover:scale-100',
+                                                            state === 'complete' &&
+                                                                'border-primary bg-primary text-primary-foreground',
+                                                            state === 'current' &&
+                                                                'border-primary bg-background text-primary shadow-[0_0_0_4px] shadow-primary/25',
+                                                            state === 'upcoming' &&
+                                                                'border-muted-foreground/25 bg-muted/60 text-muted-foreground',
+                                                            selected &&
+                                                                'ring-2 ring-ring ring-offset-2 ring-offset-background',
+                                                            'motion-reduce:transition-none',
+                                                        )}
+                                                        aria-pressed={selected}
+                                                        aria-current={
+                                                            state === 'current' ? 'step' : undefined
+                                                        }
+                                                        aria-label={t(
+                                                            `stages.${stage}` as 'stages.placed',
+                                                        )}
+                                                        onClick={() => onSelect(stage)}
+                                                    >
+                                                        {state === 'complete' ? (
+                                                            stage === 'delivered' ? (
+                                                                <CheckCircle2 className="h-4 w-4" />
+                                                            ) : (
+                                                                <Check className="h-3.5 w-3.5" />
+                                                            )
+                                                        ) : (
+                                                            stageIcon(stage, 'h-3.5 w-3.5')
+                                                        )}
+                                                        {state === 'current' && !isDelivered && (
+                                                            <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-primary/25 motion-reduce:hidden" />
+                                                        )}
+                                                    </button>
+                                                }
+                                            />
+                                            <TooltipContent className="max-w-xs text-start">
+                                                <p className="font-medium">
+                                                    {t(`stages.${stage}` as 'stages.placed')}
+                                                </p>
+                                                <p className="text-[10px] uppercase tracking-wide opacity-80">
+                                                    {state === 'complete'
+                                                        ? t('stageComplete')
+                                                        : state === 'current'
+                                                          ? t('stageCurrent')
+                                                          : t('stageUpcoming')}
+                                                    {!carrierReported && state !== 'upcoming'
+                                                        ? ` · ${t('stageInferred')}`
+                                                        : ''}
+                                                </p>
+                                                {dateLabel && (
+                                                    <p className="mt-1 text-xs opacity-90">
+                                                        {dateLabel}
+                                                    </p>
+                                                )}
+                                                {stageEvent?.location && (
+                                                    <p className="mt-0.5 text-xs opacity-90">
+                                                        {t('lastLocation')}: {stageEvent.location}
+                                                    </p>
+                                                )}
+                                                {stageEvent?.description && (
+                                                    <p className="mt-1 text-xs opacity-90">
+                                                        {stageEvent.description}
+                                                    </p>
+                                                )}
+                                            </TooltipContent>
+                                        </Tooltip>
+                                        <button
+                                            type="button"
+                                            className={cn(
+                                                'mt-2 text-xs font-medium transition-colors',
+                                                state === 'complete' && 'text-foreground',
+                                                state === 'current' && 'text-primary',
+                                                state === 'upcoming' && 'text-muted-foreground',
+                                                selected && 'underline underline-offset-2',
+                                            )}
+                                            onClick={() => onSelect(stage)}
+                                        >
+                                            {t(`stages.${stage}` as 'stages.placed')}
+                                        </button>
+                                        {dateLabel ? (
+                                            <p className="mt-0.5 max-w-[6.5rem] text-[10px] leading-tight text-muted-foreground">
+                                                {dateLabel}
+                                            </p>
+                                        ) : state !== 'upcoming' && !carrierReported ? (
+                                            <p className="mt-0.5 text-[10px] text-muted-foreground/80">
+                                                {t('stageInferred')}
+                                            </p>
+                                        ) : null}
+                                    </li>
+                                );
+                            })}
+                        </ol>
+                    </div>
                 </div>
             </TooltipProvider>
 
-            {/* Mobile vertical */}
             <ol className="space-y-0 sm:hidden">
                 {TIMELINE_STAGES.map((stage, i) => {
-                    const rank = STAGE_RANK[stage];
-                    const complete = rank < currentRank || (shipment.isDelivered && stage === 'delivered');
-                    const current = stage === currentStage;
+                    const state = stageState(stage, currentStage, currentRank, isDelivered);
                     const selected = selectedStage === stage;
+                    const stageEvent = eventForStage(shipment.trackingEvents, stage);
+                    const carrierReported = Boolean(stageEvent) || stage === 'placed';
                     return (
                         <li key={stage} className="flex gap-3">
                             <div className="flex flex-col items-center">
                                 <button
                                     type="button"
                                     className={cn(
-                                        'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2',
-                                        complete && 'border-primary bg-primary text-primary-foreground',
-                                        current && !complete && 'border-primary text-primary',
-                                        !complete && !current && 'border-muted-foreground/30 text-muted-foreground',
+                                        'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2',
+                                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                        state === 'complete' &&
+                                            'border-primary bg-primary text-primary-foreground',
+                                        state === 'current' &&
+                                            'border-primary bg-background text-primary shadow-[0_0_0_3px] shadow-primary/20',
+                                        state === 'upcoming' &&
+                                            'border-muted-foreground/30 text-muted-foreground',
                                         selected && 'ring-2 ring-ring',
                                     )}
-                                    onClick={() => onSelect(selectedStage === stage ? null : stage)}
+                                    onClick={() => onSelect(stage)}
                                     aria-pressed={selected}
+                                    aria-current={state === 'current' ? 'step' : undefined}
                                 >
-                                    {complete ? (
-                                        <Check className="h-3 w-3" />
+                                    {state === 'complete' ? (
+                                        stage === 'delivered' ? (
+                                            <CheckCircle2 className="h-3.5 w-3.5" />
+                                        ) : (
+                                            <Check className="h-3 w-3" />
+                                        )
                                     ) : (
                                         stageIcon(stage, 'h-3 w-3')
+                                    )}
+                                    {state === 'current' && !isDelivered && (
+                                        <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-primary/25 motion-reduce:hidden" />
                                     )}
                                 </button>
                                 {i < TIMELINE_STAGES.length - 1 && (
                                     <div
                                         className={cn(
-                                            'my-1 w-0.5 flex-1 min-h-6',
-                                            rank < currentRank ? 'bg-primary' : 'bg-muted',
+                                            'my-1 w-0.5 min-h-5 flex-1',
+                                            state === 'complete' || STAGE_RANK[stage] < currentRank
+                                                ? 'bg-primary'
+                                                : 'bg-muted',
                                         )}
                                     />
                                 )}
                             </div>
                             <button
                                 type="button"
-                                className="pb-4 text-left"
-                                onClick={() => onSelect(selectedStage === stage ? null : stage)}
+                                className="pb-4 text-start"
+                                onClick={() => onSelect(stage)}
                             >
                                 <p
                                     className={cn(
                                         'text-sm font-medium',
-                                        !complete && !current && 'text-muted-foreground',
+                                        state === 'current' && 'text-primary',
+                                        state === 'upcoming' && 'text-muted-foreground',
                                     )}
                                 >
                                     {t(`stages.${stage}` as 'stages.placed')}
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                    {state === 'complete'
+                                        ? t('stageComplete')
+                                        : state === 'current'
+                                          ? t('stageCurrent')
+                                          : t('stageUpcoming')}
+                                    {!carrierReported && state !== 'upcoming'
+                                        ? ` · ${t('stageInferred')}`
+                                        : ''}
                                 </p>
                             </button>
                         </li>
@@ -528,6 +762,7 @@ function TrackingHistory({
     onToggle,
     selectedStage,
     lastStatusAt,
+    showLatestHighlight,
 }: {
     events: BolesaCustomerTrackingEvent[];
     allCount: number;
@@ -536,9 +771,11 @@ function TrackingHistory({
     onToggle: () => void;
     selectedStage: CustomerShipmentStage | null;
     lastStatusAt: string | null;
+    showLatestHighlight: boolean;
 }) {
     const t = useTranslations('Account.tracking');
     const locale = useLocale();
+    const [openId, setOpenId] = useState<string | null>(null);
 
     return (
         <div>
@@ -546,51 +783,107 @@ function TrackingHistory({
                 <h3 className="text-sm font-semibold">{t('history')}</h3>
                 {lastStatusAt && (
                     <p className="text-xs text-muted-foreground">
-                        {t('syncedAt', {date: formatEventTime(lastStatusAt, locale)})}
+                        {t('syncedAt', {date: formatEventDateTime(lastStatusAt, locale)})}
                     </p>
                 )}
             </div>
+
+            {selectedStage && (
+                <p className="mb-3 text-xs text-muted-foreground">
+                    {t('filteredByStage', {
+                        stage: t(`stages.${selectedStage}` as 'stages.placed'),
+                    })}
+                </p>
+            )}
 
             {events.length === 0 ? (
                 <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
                     {t('historyEmpty')}
                 </div>
             ) : (
-                <ol className="relative space-y-0 border-s border-border ms-3">
+                <ol className="relative ms-3 border-s border-border/80">
                     {events.map((event, idx) => {
-                        const isLatest = idx === 0 && !selectedStage;
-                        const isMatch = selectedStage ? event.stage === selectedStage : isLatest;
+                        const id = `${event.time}-${event.title}-${idx}`;
+                        const isLatest = showLatestHighlight && idx === 0 && !selectedStage;
+                        const isMatch = selectedStage
+                            ? event.stage === selectedStage
+                            : isLatest;
+                        const canExpand =
+                            Boolean(event.description) &&
+                            event.description !== event.title;
+                        const isOpen = openId === id;
+
                         return (
-                            <li
-                                key={`${event.time}-${event.title}-${idx}`}
-                                className={cn(
-                                    'relative ms-6 pb-5 last:pb-0',
-                                    isMatch && 'rounded-md bg-muted/50 -ms-1 ps-7 pe-3 pt-2',
-                                )}
-                            >
+                            <li key={id} className="relative ms-5 pb-4 last:pb-0">
                                 <span
                                     className={cn(
-                                        'absolute -start-[1.55rem] top-2 flex h-5 w-5 items-center justify-center rounded-full border bg-background',
-                                        isMatch
-                                            ? 'border-primary text-primary'
-                                            : 'border-muted-foreground/40 text-muted-foreground',
+                                        'absolute -start-[1.6rem] top-1 flex h-6 w-6 items-center justify-center rounded-full border bg-background',
+                                        isLatest
+                                            ? 'border-primary bg-primary text-primary-foreground'
+                                            : isMatch
+                                              ? 'border-primary text-primary'
+                                              : 'border-border text-muted-foreground',
                                     )}
                                 >
-                                    {stageIcon(event.stage, 'h-3 w-3')}
+                                    {eventIcon(event)}
                                 </span>
-                                <p className="text-sm font-medium">{event.title}</p>
-                                {event.description && event.description !== event.title && (
-                                    <p className="mt-0.5 text-sm text-muted-foreground">
-                                        {event.description}
-                                    </p>
-                                )}
-                                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                                    {event.time && <span>{formatEventTime(event.time, locale)}</span>}
-                                    {event.location && (
-                                        <span className="inline-flex items-center gap-1">
-                                            <MapPin className="h-3 w-3" />
-                                            {event.location}
-                                        </span>
+                                <div
+                                    className={cn(
+                                        'rounded-lg px-3 py-2 transition-colors',
+                                        isLatest && 'bg-primary/5 ring-1 ring-primary/15',
+                                        isMatch && !isLatest && 'bg-muted/40',
+                                    )}
+                                >
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                            {isLatest && (
+                                                <p className="mb-0.5 text-[10px] font-semibold tracking-wide text-primary uppercase">
+                                                    {t('latestEvent')}
+                                                </p>
+                                            )}
+                                            <p className="text-sm font-medium leading-snug">
+                                                {event.title}
+                                            </p>
+                                            {canExpand && isLatest && !isOpen && (
+                                                <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
+                                                    {event.description}
+                                                </p>
+                                            )}
+                                            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                                                {event.time && (
+                                                    <time dateTime={event.time}>
+                                                        {formatEventDateTime(event.time, locale)}
+                                                    </time>
+                                                )}
+                                                {event.location && (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        <MapPin className="h-3 w-3" aria-hidden />
+                                                        {event.location}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {canExpand && (
+                                            <button
+                                                type="button"
+                                                className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                                aria-expanded={isOpen}
+                                                onClick={() => setOpenId(isOpen ? null : id)}
+                                            >
+                                                {isOpen ? t('hideDetails') : t('showDetails')}
+                                                <ChevronDown
+                                                    className={cn(
+                                                        'h-3.5 w-3.5 transition-transform motion-reduce:transition-none',
+                                                        isOpen && 'rotate-180',
+                                                    )}
+                                                />
+                                            </button>
+                                        )}
+                                    </div>
+                                    {canExpand && isOpen && (
+                                        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+                                            {event.description}
+                                        </p>
                                     )}
                                 </div>
                             </li>
@@ -601,7 +894,9 @@ function TrackingHistory({
 
             {hasMore && (
                 <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={onToggle}>
-                    {expanded ? t('showLess') : t('showMore', {count: allCount - 4})}
+                    {expanded
+                        ? t('showLess')
+                        : t('showMore', {count: allCount - HISTORY_PREVIEW})}
                 </Button>
             )}
         </div>

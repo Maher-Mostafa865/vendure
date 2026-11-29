@@ -114,12 +114,24 @@ export function stageRank(stage: CustomerShipmentStage): number {
     return STAGE_RANK[stage] ?? 0;
 }
 
-/** Prefer readable carrier/Bolesa labels over numeric placeholder codes. */
+/**
+ * Prefer readable carrier/Bolesa labels over numeric placeholder codes.
+ * Carrier jargon like "Collected:" for a successful delivery is rewritten to "Delivered"
+ * so the latest-update panel stays consistent with shipment status.
+ */
 export function customerEventTitle(event: {
     statusCode?: string | null;
     carrierStatus?: string | null;
     description?: string | null;
 }): string {
+    const stage = mapEventToStage(event);
+    if (stage === 'delivered') {
+        return 'Delivered';
+    }
+    if (stage === 'out_for_delivery') {
+        return 'Out for delivery';
+    }
+
     const code = event.statusCode?.trim();
     if (code && !/^\d+$/.test(code)) {
         return customerStatusLabel(code);

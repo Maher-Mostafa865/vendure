@@ -52,7 +52,15 @@ describe('customer-tracking', () => {
                 carrierStatus: '5',
                 description: 'Collected: Shipment has been successfully delivered',
             }),
-            'Collected',
+            'Delivered',
+        );
+        assert.equal(
+            customerEventTitle({
+                statusCode: null,
+                carrierStatus: '4',
+                description: 'Delivering: scanned for delivery',
+            }),
+            'Out for delivery',
         );
         assert.equal(mapEventToStage({statusCode: 'PICKED UP'}), 'in_transit');
         assert.equal(
