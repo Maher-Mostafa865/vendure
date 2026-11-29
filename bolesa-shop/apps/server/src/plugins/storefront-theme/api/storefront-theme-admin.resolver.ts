@@ -19,7 +19,7 @@ export class StorefrontThemeAdminResolver {
     @Allow(storefrontThemePermission.Write)
     updateStorefrontTheme(
         @Ctx() ctx: RequestContext,
-        @Args() args: { input: { light: unknown; dark: unknown } },
+        @Args() args: { input: { presetId?: string | null; light: unknown; dark: unknown } },
     ) {
         return this.themeService.update(ctx, args.input);
     }

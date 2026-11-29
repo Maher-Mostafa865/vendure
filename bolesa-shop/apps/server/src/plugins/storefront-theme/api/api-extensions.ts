@@ -3,6 +3,8 @@ import gql from 'graphql-tag';
 export const adminApiExtensions = gql`
     type StorefrontTheme {
         channelId: String!
+        presetId: String!
+        presetKnown: Boolean!
         customized: Boolean!
         version: Int!
         revision: String!
@@ -10,10 +12,12 @@ export const adminApiExtensions = gql`
         dark: JSON!
         defaultsLight: JSON!
         defaultsDark: JSON!
+        presetLibrary: JSON!
         previewUrl: String
     }
 
     input UpdateStorefrontThemeInput {
+        presetId: String
         light: JSON!
         dark: JSON!
     }

@@ -4,6 +4,14 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { contrastRatio, generatePalette, normalizeHex } from '../color/palette';
 import {
+    colorsForPresetSelection,
+    presetById,
+    sanitizeLibrary,
+    THEME_PRESETS,
+    type PresetLibrary,
+    type ThemePreset,
+} from '../color/presets';
+import {
     COLOR_TOKENS,
     DEFAULT_DARK,
     DEFAULT_LIGHT,
@@ -19,6 +27,8 @@ const themeQuery = `
     activeChannel { id code }
     storefrontTheme {
       channelId
+      presetId
+      presetKnown
       customized
       version
       revision
@@ -26,6 +36,7 @@ const themeQuery = `
       dark
       defaultsLight
       defaultsDark
+      presetLibrary
       previewUrl
     }
   }
@@ -33,7 +44,7 @@ const themeQuery = `
 
 const saveMutation = `
   mutation UpdateStorefrontTheme($input: UpdateStorefrontThemeInput!) {
-    updateStorefrontTheme(input: $input) { revision }
+    updateStorefrontTheme(input: $input) { revision presetId }
   }
 `;
 
@@ -81,18 +92,23 @@ const CONTRAST_PAIRS: Partial<Record<ColorTokenId, ColorTokenId>> = {
 
 type ThemePayload = {
     channelId: string;
+    presetId: string;
+    presetKnown: boolean;
     customized: boolean;
     revision: string;
     light: unknown;
     dark: unknown;
     defaultsLight: unknown;
     defaultsDark: unknown;
+    presetLibrary: unknown;
     previewUrl: string | null;
 };
 
 type EditorView = {
     channelCode: string;
     channelId: string;
+    presetId: string;
+    presetKnown: boolean;
     revision: string;
     customized: boolean;
     previewUrl: string | null;
@@ -100,6 +116,7 @@ type EditorView = {
     dark: ColorScheme;
     defaultsLight: ColorScheme;
     defaultsDark: ColorScheme;
+    library: PresetLibrary;
 };
 
 async function adminApi<T>(document: string, variables?: Record<string, unknown>): Promise<T> {
@@ -129,11 +146,14 @@ function StorefrontThemePage() {
             const view: EditorView = {
                 channelCode: data.activeChannel?.code ?? theme.channelId,
                 channelId: theme.channelId,
+                presetId: theme.presetId,
+                presetKnown: theme.presetKnown,
                 revision: theme.revision,
                 customized: theme.customized,
                 previewUrl: theme.previewUrl,
                 defaultsLight,
                 defaultsDark,
+                library: sanitizeLibrary(theme.presetLibrary),
                 light: readScheme(theme.light, defaultsLight),
                 dark: readScheme(theme.dark, defaultsDark),
             };
@@ -143,16 +163,16 @@ function StorefrontThemePage() {
 
     if (query.isLoading) {
         return (
-            <PageShell title="Storefront colors">
-                <p className="text-sm text-muted-foreground">Loading colors…</p>
+            <PageShell title="Storefront theme">
+                <p className="text-sm text-muted-foreground">Loading theme…</p>
             </PageShell>
         );
     }
     if (query.error || !query.data) {
         return (
-            <PageShell title="Storefront colors">
+            <PageShell title="Storefront theme">
                 <p className="text-sm text-destructive">
-                    Failed to load colors. {(query.error as Error | null)?.message}
+                    Failed to load the theme. {(query.error as Error | null)?.message}
                 </p>
                 <Button type="button" onClick={() => query.refetch()}>
                     Retry
@@ -181,16 +201,26 @@ function ThemeEditor({
     onSaved: () => Promise<unknown>;
 }) {
     const [scheme, setScheme] = useState<ColorSchemeName>('light');
+    const [draftPresetId, setDraftPresetId] = useState(view.presetId);
     const [draft, setDraft] = useState({ light: view.light, dark: view.dark });
     const [sync, setSync] = useState(!view.customized);
     const [saveError, setSaveError] = useState<string | null>(null);
-    const dirty = !schemesEqual(draft.light, view.light) || !schemesEqual(draft.dark, view.dark);
+    const selected = presetById(draftPresetId);
+    const dirty =
+        draftPresetId !== view.presetId ||
+        !schemesEqual(draft.light, view.light) ||
+        !schemesEqual(draft.dark, view.dark);
     const colors = draft[scheme];
-    const defaults = scheme === 'light' ? view.defaultsLight : view.defaultsDark;
+    const defaults = selected ? selected[scheme] : scheme === 'light' ? view.defaultsLight : view.defaultsDark;
+    const draftCustomized = selected
+        ? !schemesEqual(draft.light, selected.light) || !schemesEqual(draft.dark, selected.dark)
+        : false;
 
     const save = useMutation({
         mutationFn: async () => {
-            await adminApi(saveMutation, { input: { light: draft.light, dark: draft.dark } });
+            await adminApi(saveMutation, {
+                input: { presetId: draftPresetId, light: draft.light, dark: draft.dark },
+            });
         },
         onSuccess: async () => {
             setSaveError(null);
@@ -210,6 +240,23 @@ function ThemeEditor({
             setSync(false);
         }
         setDraft(current => ({ ...current, [scheme]: { ...current[scheme], [id]: hex } }));
+    }
+
+    function selectPreset(id: string) {
+        const next = colorsForPresetSelection(id, {
+            presetId: view.presetId,
+            light: view.light,
+            dark: view.dark,
+            library: view.library,
+        });
+        const preset = presetById(id);
+        const customized = preset
+            ? !schemesEqual(next.light, preset.light) || !schemesEqual(next.dark, preset.dark)
+            : false;
+        setDraftPresetId(id);
+        setDraft(next);
+        setSync(!customized);
+        setSaveError(null);
     }
 
     function suggestBoth() {
@@ -238,11 +285,40 @@ function ThemeEditor({
 
     return (
         <PageShell
-            title="Storefront colors"
-            description={`Colors for channel ${view.channelCode}. They apply to the storefront for this channel only. Switch channel to edit another store.`}
+            title="Storefront theme"
+            description={`Theme for channel ${view.channelCode}. Choosing a theme does not change the original, and colors you edit are saved for this channel only.`}
         >
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
                 <div className="space-y-4">
+                    <div className="space-y-2">
+                        <p className="text-sm font-medium">Themes</p>
+                        <div role="radiogroup" aria-label="Storefront themes" className="grid gap-3 sm:grid-cols-3">
+                            {THEME_PRESETS.map(preset => (
+                                <ThemeCard
+                                    key={preset.id}
+                                    preset={preset}
+                                    active={view.presetId === preset.id && view.presetKnown}
+                                    selected={draftPresetId === preset.id}
+                                    customized={draftPresetId === preset.id && draftCustomized}
+                                    disabled={busy}
+                                    onSelect={() => selectPreset(preset.id)}
+                                />
+                            ))}
+                        </div>
+                        {!view.presetKnown && draftPresetId === view.presetId && (
+                            <p className="text-sm text-destructive">
+                                The saved theme is no longer available. The storefront is using Classic until you
+                                save another theme. Colors saved for the missing theme stay stored.
+                            </p>
+                        )}
+                        {dirty && draftPresetId !== view.presetId && (
+                            <p className="text-xs text-muted-foreground">
+                                The selected theme is not applied until you save.
+                            </p>
+                        )}
+                    </div>
+                    {selected && (
+                    <>
                     <div className="flex flex-wrap items-center gap-2">
                         <div className="inline-flex rounded-md border p-0.5" role="tablist" aria-label="Color scheme">
                             <SchemeTab active={scheme === 'light'} onClick={() => setScheme('light')}>
@@ -262,16 +338,19 @@ function ThemeEditor({
                         </label>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                        <Button type="button" onClick={suggestBoth} disabled={busy}>
+                        <Button type="button" onClick={suggestBoth} disabled={busy || !selected}>
                             Suggest palette from primary
                         </Button>
                         <Button
                             type="button"
                             onClick={() => {
-                                setDraft({ light: view.defaultsLight, dark: view.defaultsDark });
+                                if (!selected) {
+                                    return;
+                                }
+                                setDraft({ light: selected.light, dark: selected.dark });
                                 setSync(true);
                             }}
-                            disabled={busy}
+                            disabled={busy || !selected}
                         >
                             Reset palette
                         </Button>
@@ -301,15 +380,23 @@ function ThemeEditor({
                             </div>
                         </fieldset>
                     ))}
+                    </>
+                    )}
                     {saveError && <p className="text-sm text-destructive">{saveError}</p>}
                     <div className="flex flex-wrap gap-2">
-                        <Button type="button" onClick={() => save.mutate()} disabled={!dirty || busy}>
-                            {save.isPending ? 'Saving…' : 'Save'}
+                        <Button
+                            type="button"
+                            onClick={() => save.mutate()}
+                            disabled={!dirty || busy || !selected}
+                        >
+                            {save.isPending ? 'Saving…' : draftPresetId !== view.presetId ? 'Apply theme' : 'Save'}
                         </Button>
                         <Button
                             type="button"
                             onClick={() => {
+                                setDraftPresetId(view.presetId);
                                 setDraft({ light: view.light, dark: view.dark });
+                                setSync(!view.customized);
                                 setSaveError(null);
                             }}
                             disabled={!dirty || busy}
@@ -325,6 +412,47 @@ function ThemeEditor({
                 </div>
             </div>
         </PageShell>
+    );
+}
+
+function ThemeCard({
+    preset,
+    active,
+    selected,
+    customized,
+    disabled,
+    onSelect,
+}: {
+    preset: ThemePreset;
+    active: boolean;
+    selected: boolean;
+    customized: boolean;
+    disabled: boolean;
+    onSelect: () => void;
+}) {
+    const dots = [preset.light.background, preset.light.primary, preset.light.accent, preset.light.foreground];
+    return (
+        <button
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            disabled={disabled}
+            onClick={onSelect}
+            className={`space-y-2 rounded-md border p-3 text-left ${selected ? 'border-foreground' : 'border-border'}`}
+        >
+            <span className="flex gap-1" aria-hidden="true">
+                {dots.map((color, index) => (
+                    <span key={index} className="h-5 w-5 rounded-full border" style={{ background: color }} />
+                ))}
+            </span>
+            <span className="block text-sm font-medium">{preset.name}</span>
+            <span className="block text-xs text-muted-foreground">{preset.description}</span>
+            <span className="flex flex-wrap gap-2 text-xs">
+                {active && <span>Active</span>}
+                {selected && !active && <span>Selected</span>}
+                {customized && <span>Customized</span>}
+            </span>
+        </button>
     );
 }
 
@@ -479,11 +607,11 @@ defineDashboardExtension({
     routes: [
         {
             path: '/storefront-colors',
-            loader: () => ({ breadcrumb: 'Storefront colors' }),
+            loader: () => ({ breadcrumb: 'Storefront theme' }),
             component: () => <StorefrontThemePage />,
             navMenuItem: {
                 id: 'storefront-colors',
-                title: 'Storefront colors',
+                title: 'Storefront theme',
                 sectionId: 'settings',
                 requiresPermission: 'ReadStorefrontTheme',
             },
